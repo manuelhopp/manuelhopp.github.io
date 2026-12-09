@@ -11,7 +11,7 @@ document.addEventListener('DOMContentLoaded', () => {
         document.querySelectorAll('.reveal').forEach(node => node.classList.add('active'));
         const main = document.querySelector('main');
         if (main) {
-            main.innerHTML = '<div class="data-fallback"><p class="data-fallback-text">Profile content could not be loaded. Please reload the page, or reach me via <a href="https://www.linkedin.com/in/dr-manuel-d-s-hopp-20855b209/" target="_blank" rel="noopener">LinkedIn</a> or <a href="https://scholar.google.com/citations?user=JC6qJIUlGJMC" target="_blank" rel="noopener">Google Scholar</a>.</p></div>';
+            main.innerHTML = '<div class="data-fallback"><p class="data-fallback-text">Profile content could not be loaded. Please reload the page, or reach me via <a href="https://www.linkedin.com/in/dr-manuel-hopp-20855b209/" target="_blank" rel="noopener">LinkedIn</a> or <a href="https://scholar.google.com/citations?user=JC6qJIUlGJMC" target="_blank" rel="noopener">Google Scholar</a>.</p></div>';
         }
         return;
     }
