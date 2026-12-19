@@ -35,6 +35,13 @@
       cursor: pointer;
     }
 
+    #paper {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      will-change: opacity;
+    }
+
     /* Fullscreen cursor idle state is independent of the menu. */
     body.fs-active.fs-idle #stage {
       cursor: none;
@@ -275,6 +282,7 @@
 <body>
   <!-- Full-viewport generative artwork canvas (no text overlays) -->
   <canvas id="stage" role="img" aria-label="Stillness meditative generative animation"></canvas>
+  <div id="paper" aria-hidden="true"></div>
 
     <button id="btnPrev" class="ctrl-btn scene-arrow" type="button" title="Previous scene (Left Arrow)" aria-label="Previous scene">
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -435,30 +443,10 @@
         ]),
       };
 
-      // These broad fields only contain gradients and diffuse light. Render
-      // them below the detail resolution, even when the camera is zoomed.
-      const lightLayer = document.createElement("canvas").getContext("2d");
+      // Paint lighting at the target's native resolution and respect its clip.
       function softLight(target, paint) {
-        const c = lightLayer;
-        const w = target.canvas.width, h = target.canvas.height;
-        if (w <= width || h <= height) {
-          target.save(); paint(target); target.restore(); return;
-        }
-        const scale = touchScreen.matches ? .65 : 1;
-        const sw = Math.ceil(width*scale), sh = Math.ceil(height*scale);
-        if (c.canvas.width !== sw || c.canvas.height !== sh) {
-          c.canvas.width = sw;
-          c.canvas.height = sh;
-        } else c.clearRect(0,0,sw,sh);
-        c.save();
-        const t = target.getTransform();
-        c.scale(sw/w,sh/h);
-        c.transform(t.a,t.b,t.c,t.d,t.e,t.f);
-        paint(c);
-        c.restore();
         target.save();
-        target.setTransform(1,0,0,1,0,0);
-        target.drawImage(c.canvas,0,0,w,h);
+        paint(target);
         target.restore();
       }
 
@@ -1475,6 +1463,7 @@
           this.dropTimer = 1.6;
           this.pads = [];
           this.koi = [];
+          this.shadeRay = this.buildShadeRay();
           this.fry = [];
           this.floatingPetals = [];
           this.caustics = [];
@@ -1764,166 +1753,197 @@
           }
         }
 
+        // A soft column of shade in the water. It spreads and loses contrast
+        // with depth, with no silhouette or hard endpoint on the pond floor.
+        buildShadeRay() {
+          const ray = document.createElement("canvas");
+          ray.width = 128;
+          ray.height = 192;
+          const c = ray.getContext("2d");
+          const pixels = c.createImageData(ray.width,ray.height);
+          for (let y=0;y<ray.height;y++) {
+            const t = y/(ray.height-1);
+            const spread = .23+.66*t;
+            const opacity = .24*smoothstep(0,.15,t)*(1-smoothstep(.12,1,t));
+            for (let x=0;x<ray.width;x++) {
+              const d = (2*x/(ray.width-1)-1)/spread;
+              const i = (y*ray.width+x)*4;
+              pixels.data[i+1] = 18;
+              pixels.data[i+2] = 27;
+              pixels.data[i+3] = 255*opacity*Math.exp(-3*d*d);
+            }
+          }
+          c.putImageData(pixels,0,0);
+          return ray;
+        }
+
+        drawKoiShade(ctx,k) {
+          // Light enters from the upper left even as the fish turns.
+          const L = k.len;
+          const dx = Math.cos(k.angle), dy = Math.sin(k.angle);
+          const across = .8*dx-.6*dy, along = .6*dx+.8*dy;
+          ctx.save();
+          ctx.translate(k.x,k.y);
+          ctx.rotate(-Math.atan2(.6,.8));
+          ctx.scale(L,L);
+          const alpha = ctx.globalAlpha * (.56+.44*Math.abs(across));
+          for (let j=-1;j<=1;j++) {
+            const offset = .055+j*.265;
+            ctx.globalAlpha = alpha*(j===0 ? 1 : j<0 ? .55 : .8);
+            ctx.drawImage(this.shadeRay,offset*across-.66,offset*along-.16,1.32,1.85);
+          }
+          ctx.restore();
+        }
+
         drawKoi(ctx, k) {
           const L = k.len;
           const wagMid = Math.sin(k.phase - 0.95);
           const wagTail = Math.sin(k.phase - 1.85);
           const wagTip = Math.sin(k.phase - 2.55);
 
-          const drawSilhouette = (isShadow) => {
+          ctx.save();
+          ctx.translate(k.x, k.y);
+          ctx.rotate(k.angle);
+
+          const midY = wagMid * L * 0.026;
+          const tailY = wagTail * L * 0.072;
+          const tipY = wagTip * L * 0.115;
+
+          // Subtle sunlit halo lifting the koi silhouette off the deep jade bed
+          ctx.save();
+          ctx.globalCompositeOperation = "screen";
+          ctx.globalAlpha *= 0.095; // multiplied, so koi that fade in do not flash
+          const hr = L * 0.68;
+          ctx.drawImage(glowSprites.ivory, -hr, -hr * 0.54, hr * 2, hr * 1.08);
+          ctx.restore();
+
+          // Delicate koi barbels (whiskers)
+          ctx.strokeStyle = "rgba(248, 240, 224, 0.56)";
+          ctx.lineWidth = Math.max(0.8, L * 0.012);
+          ctx.lineCap = "round";
+          for (const dir of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(L * 0.43, dir * L * 0.042);
+            ctx.quadraticCurveTo(L * 0.50, dir * L * 0.094, L * 0.47, dir * L * 0.136);
+            ctx.stroke();
+          }
+
+          // Flowing sheer pectoral fins with delicate fan rays
+          const finSwing = wagMid * 0.14;
+          ctx.fillStyle = k.fin;
+          for (const dir of [-1, 1]) {
             ctx.save();
-            ctx.translate(k.x + (isShadow ? L * 0.12 : 0), k.y + (isShadow ? L * 0.16 : 0));
-            ctx.rotate(k.angle);
-
-            const midY = wagMid * L * 0.026;
-            const tailY = wagTail * L * 0.072;
-            const tipY = wagTip * L * 0.115;
-
-            if (!isShadow) {
-              // Subtle sunlit halo lifting the koi silhouette off the deep jade bed
-              ctx.save();
-              ctx.globalCompositeOperation = "screen";
-              ctx.globalAlpha *= 0.095; // multiplied, so koi that fade in do not flash
-              const hr = L * 0.68;
-              ctx.drawImage(glowSprites.ivory, -hr, -hr * 0.54, hr * 2, hr * 1.08);
-              ctx.restore();
-
-              // Delicate koi barbels (whiskers)
-              ctx.strokeStyle = "rgba(248, 240, 224, 0.56)";
-              ctx.lineWidth = Math.max(0.8, L * 0.012);
-              ctx.lineCap = "round";
-              for (const dir of [-1, 1]) {
-                ctx.beginPath();
-                ctx.moveTo(L * 0.43, dir * L * 0.042);
-                ctx.quadraticCurveTo(L * 0.50, dir * L * 0.094, L * 0.47, dir * L * 0.136);
-                ctx.stroke();
-              }
-            }
-
-            // Flowing sheer pectoral fins with delicate fan rays
-            const finSwing = wagMid * 0.14;
-            ctx.fillStyle = isShadow ? "rgba(5, 16, 20, 0.25)" : k.fin;
-            for (const dir of [-1, 1]) {
-              ctx.save();
-              ctx.translate(L * 0.16, dir * L * 0.095);
-              ctx.rotate(dir * (0.82 + finSwing));
-              ctx.beginPath();
-              ctx.moveTo(0, 0);
-              ctx.bezierCurveTo(L * 0.07, dir * L * 0.132, L * 0.19, dir * L * 0.152, L * 0.22, dir * L * 0.056);
-              ctx.quadraticCurveTo(L * 0.12, dir * L * 0.005, 0, 0);
-              ctx.fill();
-              if (!isShadow) {
-                ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
-                ctx.lineWidth = Math.max(0.5, L * 0.008);
-                ctx.beginPath();
-                ctx.moveTo(L * 0.02, dir * L * 0.01);
-                ctx.lineTo(L * 0.17, dir * L * 0.088);
-                ctx.moveTo(L * 0.02, dir * L * 0.01);
-                ctx.lineTo(L * 0.14, dir * L * 0.045);
-                ctx.stroke();
-              }
-              ctx.restore();
-            }
-
-            // Smaller pelvic fins nestled near the waist
-            for (const dir of [-1, 1]) {
-              ctx.save();
-              ctx.translate(-L * 0.08, dir * L * 0.075 + midY * 0.7);
-              ctx.rotate(dir * (0.95 - finSwing * 0.6));
-              ctx.fillStyle = isShadow ? "rgba(5, 16, 20, 0.18)" : k.fin;
-              ctx.beginPath();
-              ctx.moveTo(0, 0);
-              ctx.quadraticCurveTo(L * 0.05, dir * L * 0.085, L * 0.11, dir * L * 0.032);
-              ctx.closePath();
-              ctx.fill();
-              ctx.restore();
-            }
-
-            // Billowing bifurcated caudal veil tail
-            ctx.save();
-            ctx.translate(-L * 0.44, tailY);
-            ctx.rotate(wagTail * 0.30);
-            ctx.fillStyle = isShadow ? "rgba(5, 16, 20, 0.25)" : k.fin;
+            ctx.translate(L * 0.16, dir * L * 0.095);
+            ctx.rotate(dir * (0.82 + finSwing));
             ctx.beginPath();
             ctx.moveTo(0, 0);
-            ctx.bezierCurveTo(-L * 0.14, -L * 0.125, -L * 0.26, -L * 0.165, -L * 0.30, -L * 0.13 + tipY * 0.22);
-            ctx.quadraticCurveTo(-L * 0.18, 0, -L * 0.30, L * 0.13 + tipY * 0.22);
-            ctx.bezierCurveTo(-L * 0.26, L * 0.165, -L * 0.14, L * 0.125, 0, 0);
+            ctx.bezierCurveTo(L * 0.07, dir * L * 0.132, L * 0.19, dir * L * 0.152, L * 0.22, dir * L * 0.056);
+            ctx.quadraticCurveTo(L * 0.12, dir * L * 0.005, 0, 0);
             ctx.fill();
-            ctx.restore();
-
-            // Articulated koi torso following smooth S-wave spine
-            ctx.fillStyle = isShadow ? "rgba(4, 15, 19, 0.30)" : k.body;
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
+            ctx.lineWidth = Math.max(0.5, L * 0.008);
             ctx.beginPath();
-            ctx.moveTo(L * 0.47, 0);
-            ctx.bezierCurveTo(L * 0.37, -L * 0.144, L * 0.06, -L * 0.14 + midY, -L * 0.44, -L * 0.028 + tailY);
-            ctx.lineTo(-L * 0.44, L * 0.028 + tailY);
-            ctx.bezierCurveTo(L * 0.06, L * 0.14 + midY, L * 0.37, L * 0.144, L * 0.47, 0);
+            ctx.moveTo(L * 0.02, dir * L * 0.01);
+            ctx.lineTo(L * 0.17, dir * L * 0.088);
+            ctx.moveTo(L * 0.02, dir * L * 0.01);
+            ctx.lineTo(L * 0.14, dir * L * 0.045);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Smaller pelvic fins nestled near the waist
+          for (const dir of [-1, 1]) {
+            ctx.save();
+            ctx.translate(-L * 0.08, dir * L * 0.075 + midY * 0.7);
+            ctx.rotate(dir * (0.95 - finSwing * 0.6));
+            ctx.fillStyle = k.fin;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.quadraticCurveTo(L * 0.05, dir * L * 0.085, L * 0.11, dir * L * 0.032);
             ctx.closePath();
             ctx.fill();
-
-            if (!isShadow) {
-              ctx.save();
-              ctx.clip();
-
-              // Authentic koi markings clipped cleanly inside the moving body contour
-              ctx.fillStyle = k.markings[0];
-              ctx.beginPath();
-              ctx.ellipse(L * 0.17, -L * 0.022, L * 0.168, L * 0.098, 0.24, 0, TAU);
-              ctx.fill();
-
-              ctx.fillStyle = k.markings[0];
-              ctx.beginPath();
-              ctx.ellipse(L * 0.34, L * 0.036, L * 0.09, L * 0.056, -0.35, 0, TAU);
-              ctx.fill();
-
-              ctx.fillStyle = k.markings[1];
-              ctx.beginPath();
-              ctx.ellipse(-L * 0.13, L * 0.034 + midY * 0.85, L * 0.138, L * 0.082, -0.28, 0, TAU);
-              ctx.fill();
-
-              if (k.accent) {
-                ctx.fillStyle = k.accent;
-                ctx.beginPath();
-                ctx.ellipse(L * 0.02, -L * 0.058 + midY * 0.4, L * 0.078, L * 0.052, 0.42, 0, TAU);
-                ctx.fill();
-              }
-
-              // Soft pearlescent dorsal light shading across body cylinder
-              const dg = ctx.createLinearGradient(0, -L * 0.13, 0, L * 0.13);
-              dg.addColorStop(0.0, "rgba(0, 14, 18, 0.17)");
-              dg.addColorStop(0.45, "rgba(255, 255, 255, 0.18)");
-              dg.addColorStop(1.0, "rgba(0, 14, 18, 0.21)");
-              ctx.fillStyle = dg;
-              ctx.fillRect(-L * 0.5, -L * 0.18, L, L * 0.36);
-
-              // Translucent undulating dorsal fin ridge
-              ctx.strokeStyle = k.dorsal;
-              ctx.lineWidth = Math.max(1.8, L * 0.030);
-              ctx.lineCap = "round";
-              ctx.beginPath();
-              ctx.moveTo(L * 0.22, 0);
-              ctx.quadraticCurveTo(0, midY * 1.15, -L * 0.28, tailY * 0.72);
-              ctx.stroke();
-              ctx.restore();
-
-              // Crisp delicate eyes with catchlight highlights
-              for (const dir of [-1, 1]) {
-                ctx.fillStyle = "rgba(18, 22, 24, 0.84)";
-                ctx.beginPath();
-                ctx.arc(L * 0.36, dir * L * 0.068, Math.max(1.6, L * 0.020), 0, TAU);
-                ctx.fill();
-                ctx.fillStyle = "rgba(255, 252, 240, 0.72)";
-                ctx.beginPath();
-                ctx.arc(L * 0.366, dir * L * 0.063, Math.max(0.6, L * 0.007), 0, TAU);
-                ctx.fill();
-              }
-            }
             ctx.restore();
-          };
+          }
 
-          drawSilhouette(true);
-          drawSilhouette(false);
+          // Billowing bifurcated caudal veil tail
+          ctx.save();
+          ctx.translate(-L * 0.44, tailY);
+          ctx.rotate(wagTail * 0.30);
+          ctx.fillStyle = k.fin;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.bezierCurveTo(-L * 0.14, -L * 0.125, -L * 0.26, -L * 0.165, -L * 0.30, -L * 0.13 + tipY * 0.22);
+          ctx.quadraticCurveTo(-L * 0.18, 0, -L * 0.30, L * 0.13 + tipY * 0.22);
+          ctx.bezierCurveTo(-L * 0.26, L * 0.165, -L * 0.14, L * 0.125, 0, 0);
+          ctx.fill();
+          ctx.restore();
+
+          // Articulated koi torso following smooth S-wave spine
+          ctx.fillStyle = k.body;
+          ctx.beginPath();
+          ctx.moveTo(L * 0.47, 0);
+          ctx.bezierCurveTo(L * 0.37, -L * 0.144, L * 0.06, -L * 0.14 + midY, -L * 0.44, -L * 0.028 + tailY);
+          ctx.lineTo(-L * 0.44, L * 0.028 + tailY);
+          ctx.bezierCurveTo(L * 0.06, L * 0.14 + midY, L * 0.37, L * 0.144, L * 0.47, 0);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+
+          // Authentic koi markings clipped cleanly inside the moving body contour
+          ctx.fillStyle = k.markings[0];
+          ctx.beginPath();
+          ctx.ellipse(L * 0.17, -L * 0.022, L * 0.168, L * 0.098, 0.24, 0, TAU);
+          ctx.fill();
+
+          ctx.fillStyle = k.markings[0];
+          ctx.beginPath();
+          ctx.ellipse(L * 0.34, L * 0.036, L * 0.09, L * 0.056, -0.35, 0, TAU);
+          ctx.fill();
+
+          ctx.fillStyle = k.markings[1];
+          ctx.beginPath();
+          ctx.ellipse(-L * 0.13, L * 0.034 + midY * 0.85, L * 0.138, L * 0.082, -0.28, 0, TAU);
+          ctx.fill();
+
+          if (k.accent) {
+            ctx.fillStyle = k.accent;
+            ctx.beginPath();
+            ctx.ellipse(L * 0.02, -L * 0.058 + midY * 0.4, L * 0.078, L * 0.052, 0.42, 0, TAU);
+            ctx.fill();
+          }
+
+          // Soft pearlescent dorsal light shading across body cylinder
+          const dg = ctx.createLinearGradient(0, -L * 0.13, 0, L * 0.13);
+          dg.addColorStop(0.0, "rgba(0, 14, 18, 0.17)");
+          dg.addColorStop(0.45, "rgba(255, 255, 255, 0.18)");
+          dg.addColorStop(1.0, "rgba(0, 14, 18, 0.21)");
+          ctx.fillStyle = dg;
+          ctx.fillRect(-L * 0.5, -L * 0.18, L, L * 0.36);
+
+          // Translucent undulating dorsal fin ridge
+          ctx.strokeStyle = k.dorsal;
+          ctx.lineWidth = Math.max(1.8, L * 0.030);
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(L * 0.22, 0);
+          ctx.quadraticCurveTo(0, midY * 1.15, -L * 0.28, tailY * 0.72);
+          ctx.stroke();
+          ctx.restore();
+
+          // Crisp delicate eyes with catchlight highlights
+          for (const dir of [-1, 1]) {
+            ctx.fillStyle = "rgba(18, 22, 24, 0.84)";
+            ctx.beginPath();
+            ctx.arc(L * 0.36, dir * L * 0.068, Math.max(1.6, L * 0.020), 0, TAU);
+            ctx.fill();
+            ctx.fillStyle = "rgba(255, 252, 240, 0.72)";
+            ctx.beginPath();
+            ctx.arc(L * 0.366, dir * L * 0.063, Math.max(0.6, L * 0.007), 0, TAU);
+            ctx.fill();
+          }
+          ctx.restore();
         }
 
         drawFry(ctx, f) {
@@ -1957,9 +1977,18 @@
 
           ctx.save();
           ctx.translate(p.x, p.y);
-          ctx.rotate(p.rot + Math.sin(this.time * 0.22 + p.phase) * 0.03);
           const dip = 1 + clamp(p.dip, -0.5, 0.5) * 0.30;
           ctx.scale(dip, dip);
+
+          // The same light direction as the koi, with a broader penumbra
+          // below the floating leaves. The shade stays still as the pad turns.
+          ctx.save();
+          ctx.rotate(-Math.atan2(.6,.8));
+          const span = p.r*3;
+          ctx.globalAlpha *= .92;
+          ctx.drawImage(this.shadeRay,-span,-.5*p.r,2*span,5*p.r);
+          ctx.restore();
+          ctx.rotate(p.rot + Math.sin(this.time * 0.22 + p.phase) * 0.03);
 
           // Broken rings catch light at the waterline, just outside each leaf.
           const r = p.r;
@@ -1973,21 +2002,6 @@
           ctx.beginPath();
           ctx.arc(0, 0, r * 1.18 + sway * 2, 3.2, 4.7 + sway * .24);
           ctx.stroke();
-
-          // Keep the shade beneath each leaf aligned with the light as the leaf turns.
-          ctx.save();
-          ctx.rotate(-p.rot);
-          ctx.translate(r * .08, r * .13);
-          ctx.rotate(p.rot);
-          const shade = ctx.createRadialGradient(0, 0, r * .78, 0, 0, r * 1.14);
-          shade.addColorStop(0, "rgba(2, 16, 23, .53)");
-          shade.addColorStop(1, "rgba(2, 16, 23, 0)");
-          ctx.fillStyle = shade;
-          ctx.beginPath();
-          ctx.moveTo(0, 0);
-          ctx.arc(0, 0, r * 1.14, p.notch * .5, TAU - p.notch * .5);
-          ctx.fill();
-          ctx.restore();
 
           // Notched pad surface gradient
           const g = ctx.createRadialGradient(-p.r * 0.16, -p.r * 0.16, p.r * 0.06, 0, 0, p.r);
@@ -2128,6 +2142,9 @@
             ctx.fill();
           }
           ctx.restore();
+
+          // Keep the shadows below every fish when their paths cross.
+          for (const k of this.koi) this.drawKoiShade(ctx,k);
 
           // Tiny medaka fry below the larger koi
           for (const f of this.fry) this.drawFry(ctx, f);
@@ -3042,7 +3059,7 @@
           ctx.save();
           ctx.globalCompositeOperation = "screen";
           ctx.imageSmoothingEnabled = true;
-          const rows = touchScreen.matches ? 40 : 72;
+          const rows = 72;
           const lakeH = h - horizonY;
           const SH = this.silk.height;
           for (let i = 0; i < rows; i++) {
@@ -3799,7 +3816,7 @@
             ctx.strokeStyle = hair;
             ctx.lineWidth = 0.40 * unit;
             ctx.beginPath();
-            const hairs = touchScreen.matches ? 42 : 84;
+            const hairs = 84;
             for (let i = 0; i < hairs; i++) {
               const t = 0.64 + (i / (hairs-1)) * 0.36;
               const [px, py] = at(t);
@@ -3844,14 +3861,30 @@
           this.water = new Ripples();
           this.tree = this.growTree();
           this.puffs = this.paintPuffs();
-          this.smallPuffs = this.puffs.map(row => row.map(sprite => {
-            const c = document.createElement("canvas");
-            c.width = c.height = 128;
-            const g = c.getContext("2d");
-            g.imageSmoothingQuality = "high";
-            g.drawImage(sprite,0,0,128,128);
-            return c;
-          }));
+          this.sprays = this.paintSprays();
+          // Bake four orientations at two sizes so most blossom clusters
+          // can be blitted without rotating and resampling the canvas each frame.
+          this.puffSheets = [56,160].map(size => {
+            const sheet = document.createElement("canvas");
+            sheet.width = 12*size;
+            sheet.height = 3*size;
+            const c = sheet.getContext("2d");
+            c.imageSmoothingQuality = "high";
+            this.puffs.forEach((row,tone) => row.forEach((sprite,v) => {
+              for (let j=0;j<4;j++) {
+                c.setTransform(1,0,0,1,(4*v+j+.5)*size,(tone+.5)*size);
+                c.rotate(j*Math.PI/2);
+                c.drawImage(sprite,-size/2,-size/2,size,size);
+              }
+            }));
+            return sheet;
+          });
+          for (const p of this.tree.puffs) {
+            p.column = 4*p.v + Math.round(4*p.rot/TAU)%4;
+            const last = this.tree.limbs[p.limb].pts.length-1;
+            p.segment = Math.min(last-1, Math.floor(p.at*last));
+            p.fraction = p.at*last-p.segment;
+          }
           this.chime = new WindChime();
           this.meadow = new Meadow();
           this.seeded = false;
@@ -3876,24 +3909,33 @@
           const sample = (p, n) => Array.from({ length: n + 1 }, (_, i) => bez(p, i / n));
           // [parent limb, position along it, curve, width at base, how far it swings]
           const plan = [
-            [-1, 0.00, [[0.13, -0.03], [-0.06, 0.16], [0.265, 0.24], [0.10, 0.46]], 0.105, 0.10],
-            [0, 0.74, [[0.14, 0.37], [0.36, 0.59], [0.62, 0.53], [1.01, 0.44]], 0.054, 1.00],
-            [0, 0.92, [[0.10, 0.45], [0.27, 0.60], [0.49, 0.81], [0.89, 0.69]], 0.046, 0.90],
-            [0, 1.00, [[0.10, 0.46], [0.05, 0.69], [0.29, 0.81], [0.58, 0.88]], 0.042, 0.75],
-            [0, 1.00, [[0.10, 0.46], [0.02, 0.66], [0.02, 0.86], [0.12, 0.94]], 0.044, 0.60],
-            [0, 0.92, [[0.11, 0.42], [-0.04, 0.54], [-0.12, 0.66], [-0.24, 0.72]], 0.040, 0.60],
-            [1, 0.45, [[0.42, 0.53], [0.50, 0.49], [0.60, 0.53], [0.68, 0.49]], 0.020, 1.25],
-            [2, 0.50, [[0.40, 0.69], [0.54, 0.84], [0.68, 0.86], [0.80, 0.82]], 0.020, 1.15],
+            [-1, 0, [[.13,-.03],[-.10,.18],[.43,.25],[.10,.46]], .125,.10],
+            [0,.63, [[.18,.28],[.43,.55],[.66,.35],[1.02,.52]], .071,.80],
+            [0,.78, [[.18,.36],[.36,.40],[.42,.84],[.98,.70]], .058,.78],
+            [0,.89, [[.14,.42],[.25,.78],[.37,.78],[.68,.94]], .052,.70],
+            [0,1, [[.10,.46],[-.04,.71],[.26,.84],[.22,.99]], .050,.56],
+            [0,.92, [[.11,.42],[-.04,.54],[-.12,.66],[-.24,.72]], .040,.60],
+            [1,.44, [[.52,.40],[.66,.44],[.67,.62],[.86,.59]], .027,1.02],
+            [2,.48, [[.47,.65],[.60,.83],[.74,.90],[.91,.86]], .023,1.04],
             // The other side of the tree, outside the frame until the camera turns to the wind chime
             [0, 0.86, [[0.13, 0.375], [-0.08, 0.50], [-0.34, 0.60], [-0.72, 0.47]], 0.044, 0.95],
             [0, 1.00, [[0.10, 0.46], [-0.06, 0.66], [-0.34, 0.82], [-0.64, 0.75]], 0.042, 0.85],
+            [1,.70, [[.75,.45],[.82,.38],[.90,.41],[.97,.35]], .018,1.1],
+            [2,.81, [[.74,.73],[.87,.79],[1.02,.74],[1.095,.69]], .017,1.08],
+            [3,.65, [[.41,.84],[.44,.95],[.42,.97],[.48,1.02]], .022,.95],
+            [4,.53, [[.12,.73],[.02,.89],[-.03,.82],[-.16,.94]], .023,.77],
           ];
           const limbs = plan.map(([parent, at, curve, width, swing], i) => ({
             parent, at, width, swing, pts: sample(curve, 12), phase: i * 0.7,
           }));
+          // A wind-shaped trunk with a low elbow and a narrower second bend.
+          limbs[0].pts = [[.13,-.03],[.103,.018],[.096,.063],[.12,.112],
+            [.155,.144],[.196,.177],[.211,.218],[.204,.263],[.183,.296],
+            [.145,.332],[.128,.36],[.124,.406],[.10,.46]];
+          const branchCount = limbs.length;
           // Twigs along the outer part of each limb, leaning outward and drooping a little
           limbs.slice(1).forEach((l, k) => {
-            const n = k < 4 || k > 6 ? 8 : 5;
+            const n = k >= 9 ? 4 : k < 4 || k > 6 ? 8 : 5;
             for (let q = 0; q < n; q++) {
               const at = 0.28 + (0.70 * (q + rnd() * 0.6)) / n;
               const i = Math.floor(at * 12);
@@ -3911,6 +3953,15 @@
               });
             }
           });
+          // Break up the long arcs with small bends at the forks.
+          for (let li=1;li<branchCount;li++) {
+            if (li===CHIME.limb) continue;
+            const pts=limbs[li].pts;
+            for(let i=1;i<pts.length-1;i++) {
+              pts[i][0]+=.011*Math.sin(i*1.41+li);
+              pts[i][1]+=.012*Math.sin(i*1.61+li*.72);
+            }
+          }
           // Blossom puffs sit on limbs and twigs; tone 0 is shaded, 2 is in the sun
           const puffs = [];
           // The visible half draws its random numbers first, so it looks the same whatever grows behind
@@ -3918,27 +3969,38 @@
           const order = limbs.map((l, li) => [l, li]).sort((a, b) => hidden(...a) - hidden(...b));
           order.forEach(([l, li]) => {
             if (li === 0) return;
-            const n = l.twig ? 3 : 11;
+            const n = l.twig ? 3 : li > 9 ? 6 : 11;
             for (let q = 0; q < n; q++) {
-              const at = l.twig ? 0.30 + 0.36 * q : q === n - 1 ? 1 : 0.24 + (0.74 * (q + rnd() * 0.5)) / n;
-              const r = (l.twig ? 0.066 - 0.013 * q : 0.074 * (1.12 - 0.42 * at)) * (0.72 + rnd() * 0.60);
+              const at = l.twig ? 0.30 + 0.36 * q : q === n - 1 ? 1 : 0.32 + (0.65 * (q + rnd() * 0.5)) / n;
+              const r = (l.twig ? 0.078 - 0.014 * q : 0.092 * (1.12 - 0.42 * at)) * (0.72 + rnd() * 0.60);
               const dx = (rnd() - 0.5) * 0.06;
-              let dy = (rnd() - 0.35) * 0.05;
+              let dy = (rnd() - 0.35) * 0.075;
               if (li === CHIME.limb) dy = Math.abs(dy) + 0.022;
-              const light = dy * 9 + rnd() * 1.06 + .08 + at*.22;
+              const light = dy * 9 + rnd() * .88 + .10 + at*.22;
               puffs.push({ limb: li, at: Math.min(1, at), dx, dy, r, rot: rnd() * TAU, v: Math.floor(rnd() * 3), tone: light < 0.45 ? 0 : light < 1.0 ? 1 : 2, x: 0, y: 0 });
             }
           });
+          // Broad masses behind the crown, with smaller, brighter outer tips.
+          for (const [limb,at,dx,dy,r] of [
+            [4,.85,.105,.055,.116],[4,.96,.095,.012,.102],[3,.82,-.10,.07,.111],
+            [3,.65,.025,.085,.104],[3,.91,.116,-.035,.10],[7,.66,.05,.035,.11],
+            [2,.45,.04,-.03,.095],[2,.75,.03,-.05,.093],[1,.68,.01,.067,.088],
+            [4,.5,.006,-.03,.097],[4,.35,.01,.018,.079],[5,.32,-.06,.02,.094]
+          ]) {
+            for(let j=0;j<4;j++) puffs.push({limb,at,dx:dx+.095*(rnd()-.5),
+              dy:dy+.12*(rnd()-.43),r:r*(1.12-.13*j),tone:j<2?0:j===2?1:2,
+              rot:rnd()*TAU,v:j%3,x:0,y:0});
+          }
           puffs.sort((a, b) => a.tone - b.tone);
-          return { limbs, puffs };
+          return { limbs, puffs, branchCount };
         }
 
         // Nine small pictures of blossom clumps (three shapes, three tones), painted once
         paintPuffs() {
           const tones = [
-            ["#dc95a5", "#e7a5b3", "#d18ca0", "#be788b"],
-            ["#f1abba", "#fac2c4", "#e89cb0", "#ba657a"],
-            ["#ffddda", "#ffe7de", "#fbd0d4", "#e6a3ab"],
+            ["#cc7288", "#e98f9c", "#a94e76", "#8d375e"],
+            ["#ffafbc", "#ffcbca", "#f183a2", "#b63461"],
+            ["#ffe2d6", "#fff4df", "#ffbbc2", "#e47780"],
           ];
           return tones.map((tone, k) => [0, 1, 2].map((v) => {
             const N = 320; // enough detail for the close view of the chime
@@ -3952,22 +4014,66 @@
             haze.addColorStop(1, `${tone[2]}00`);
             g.fillStyle = haze;
             g.fillRect(-N / 2, -N / 2, N, N);
-            // Loose and uneven: crowded in the middle, single flowers straying at the rim
-            const count = 13;
-            for (let i = 0; i < count; i++) {
-              const a = i * 2.39996 + v * 1.3;
-              const stray = 0.80 + 0.34 * Math.sin(i * 4.3 + v * 2.6);
-              const d = Math.sqrt((count - i - 0.5) / count) * N * 0.36 * stray;
-              const r = N * (0.113 + 0.041 * Math.sin(i * 3.7 + v + k)) * (d > N * 0.32 ? 0.74 : 1);
+            // Uneven florets, closed buds and a handful of open flowers.
+            // Paint this detail once for both the distant and close views.
+            let seed = 1261 + v*107 + k*315;
+            const rand = () => (seed=seed*16807%2147483647)/2147483647;
+            for (let i=0;i<94;i++) {
+              const a = i*2.39996 + v;
+              const d = N*(.12+.32*rand())*(.84+.16*Math.cos(3*a+v));
+              const x = Math.cos(a)*d, y = Math.sin(a)*d*.85;
+              const r = N*(.009+.043*rand());
+              g.fillStyle = tone[i%3]+(i%4 ? "ab" : "78");
+              g.beginPath();
+              g.ellipse(x,y,r,r*.75,a,0,TAU);
+              g.fill();
+            }
+            for (let i=0;i<30;i++) {
+              const a = i*2.39996+v;
+              const d = Math.sqrt((30-i)/30)*N*(.25+.17*rand());
+              const r = N*(.035+.067*rand())*(d>N*.32 ? .69 : 1);
               g.save();
-              g.translate(Math.cos(a) * d, Math.sin(a) * d * 0.86);
-              g.rotate(i * 1.9 + v);
-              g.scale(1, 0.74 + 0.26 * Math.abs(Math.sin(i * 2.2)));
-              sakura(g,0,0,r,0,[tone[i%3],tone[(i+1)%3],tone[i%3]],tone[3]+"9e");
+              g.translate(Math.cos(a)*d,Math.sin(a)*d*.86);
+              g.rotate(i*1.9+v);
+              g.scale(1,.52+.48*rand());
+              sakura(g,0,0,r,0,[tone[i%3],tone[(i+1)%3],tone[0]],tone[3]+"ca");
               g.restore();
             }
             return c;
           }));
+        }
+
+        // Trailing sprays bend as a whole; each carries its own fine side stems.
+        paintSprays() {
+          return Array.from({length:6}, (_,n) => {
+            const c = document.createElement("canvas");
+            c.width=160; c.height=384;
+            const g=c.getContext("2d");
+            let seed = 313+n*881;
+            const rnd=()=> (seed=seed*16807%2147483647)/2147483647;
+            const pink=["#ffb1ba","#ffe1d2","#ffabbc","#fb829f"];
+            const light=["#fff4db","#fff4eb","#ffd2c9"];
+            for (let j=0;j<4;j++) {
+              const end= j===0 ? 352 : 110+205*rnd();
+              const dx= j===0 ? -12 : (j%2?-1:1)*(18+32*rnd());
+              const stem = t=>80+dx*t*(2-t)+6*Math.sin(t*5+n)*t;
+              g.strokeStyle="#814454c0";
+              g.lineWidth=j ? 1.4 : 2;
+              g.beginPath();
+              for(let i=0;i<=20;i++) g.lineTo(stem(i/20),end*i/20);
+              g.stroke();
+              for(let i=0;i<28;i++) {
+                const t=(i+rnd())/28, r=(6+13*rnd())*(1-.56*t);
+                const x=stem(t)+(rnd()-.5)*r*2.8;
+                const y=end*t;
+                if(i%3===0) {
+                  g.fillStyle="#c7466c";
+                  g.beginPath();g.ellipse(x,y,r*.54,r*.85,.6,0,TAU);g.fill();
+                } else sakura(g,x,y,r,rnd()*TAU,rnd()<.42 ? light:pink,"#dd5777");
+              }
+            }
+            return c;
+          });
         }
 
         // Slow sway with two faster flutters on top, so it never looks mechanical
@@ -3990,6 +4096,10 @@
           this.treeW = W;
           this.treeH = H;
           this.inset = W * .19;
+          // Stretch only the lake-facing branches. The chime keeps its own scale.
+          const spread = clamp(w*.49/W,1.07,1.82);
+          const lift = clamp(h*.68/H,1.12,1.39);
+          this.crownReach = W*(.16+1.12*spread) + this.unit*.14;
           const at = (pts, t) => {
             const k = clamp(t, 0, 1) * (pts.length - 1);
             const i = Math.min(pts.length - 2, Math.floor(k));
@@ -3997,8 +4107,19 @@
           };
           for (const l of this.tree.limbs) {
             if (resized || !l.rest) {
-              l.rest = l.pts.map(([x,y]) => [w - this.inset - x*W, base - y*H]);
+              l.rest = l.pts.map(([x,y]) => [
+                w - this.inset - (x + Math.max(0,x-.19)*(spread-1))*W,
+                base - (y + Math.max(0,y-.45)*(lift-1))*H
+              ]);
               l.now = l.rest.map(() => [0,0]);
+              l.leftEdge = l.rest.map(() => [0,0]);
+              l.rightEdge = l.rest.map(() => [0,0]);
+              l.halfWidth = l.rest.map((_,i) => {
+                const t = i/(l.rest.length-1);
+                const flare = l.parent < 0 ? 1 + .88 * Math.pow(1-t,6) + .34*Math.sin(t*9)**4
+                  : 1 + .32*Math.exp(-t*15) + .09*Math.sin(t*13+l.phase);
+                return l.width*this.unit*.5*lerp(1,l.parent<0 ? .62 : .10,t)*flare;
+              });
             }
             const rest = l.rest;
             let turn = 0;
@@ -4022,10 +4143,20 @@
             }
           }
           for (const p of this.tree.puffs) {
-            const l = this.tree.limbs[p.limb];
-            const [x, y] = at(l.now, p.at);
-            p.x = x - p.dx * this.unit;
-            p.y = y - p.dy * this.unit;
+            const pts = this.tree.limbs[p.limb].now;
+            const a = pts[p.segment], b = pts[p.segment+1];
+            p.x = lerp(a[0],b[0],p.fraction) - p.dx*this.unit;
+            p.y = lerp(a[1],b[1],p.fraction) - p.dy*this.unit;
+          }
+          // Keep the larger of closely overlapping clumps of the same colour.
+          // Decide once per layout so flowers never pop as branches sway.
+          if (resized) {
+            const kept = [[],[],[]];
+            for (const p of [...this.tree.puffs].sort((a,b)=>b.r-a.r)) {
+              const radius = this.unit*p.r*(touchScreen.matches ? 1.08 : .78);
+              p.hidden = kept[p.tone].some(q => (q.x-p.x)**2+(q.y-p.y)**2 < radius*radius);
+              if (!p.hidden) kept[p.tone].push(p);
+            }
           }
         }
 
@@ -4040,13 +4171,15 @@
         }
 
         chimeRest(w, h) {
-          const pts = this.tree.limbs[CHIME.limb].pts;
-          const k = CHIME.at * (pts.length - 1);
-          const i = Math.floor(k);
-          return {
-            x: w - this.inset - lerp(pts[i][0], pts[i + 1][0], k - i) * this.treeW,
-            y: h * HZ - lerp(pts[i][1], pts[i + 1][1], k - i) * this.treeH,
+          const limb = this.tree.limbs[CHIME.limb];
+          const at = (points,t,axis) => {
+            const k=t*(points.length-1), i=Math.floor(k);
+            return lerp(points[i][axis],points[i+1][axis],k-i);
           };
+          const joint = this.tree.limbs[limb.parent].rest;
+          const hook = axis => at(joint,limb.at,axis) +
+            at(limb.rest,CHIME.at,axis) - limb.rest[0][axis];
+          return { x:hook(0), y:hook(1) };
         }
 
         // (px, py): distance from the hook in tree units
@@ -4063,7 +4196,7 @@
         }
 
         // How far the camera must turn away until tree and bank are out of the frame
-        exitDistance(w) { return Math.max(this.unit * 1.28, this.bankWidth(w)) + this.inset + 30; }
+        exitDistance(w) { return Math.max(this.crownReach, this.bankWidth(w)) + this.inset + 30; }
 
         renderTree(ctx, w, h, { bloom = 1, dusk = 0 } = {}) {
           this.bendTree(w, h);
@@ -4090,15 +4223,19 @@
           }
           ctx.globalAlpha = 1;
 
-          const bark = [76, 53, 61];
-          const barkRGB = `rgb(${bark})`;
+          const bark = [74, 43, 59];
+          const barkRGB = ctx.createLinearGradient(0,hy-U*.6,0,hy);
+          barkRGB.addColorStop(0,"#63394b");
+          barkRGB.addColorStop(.4,"#46273a");
+          barkRGB.addColorStop(.68,"#784154");
+          barkRGB.addColorStop(1,"#342639");
           const barkLit = `rgba(${bark.map((v) => Math.min(255, v + 75))}, 0.35)`;
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           const view = ctx.getTransform();
           const left = -view.e/view.a, right = (ctx.canvas.width-view.e)/view.a;
           const top = -view.f/view.d, bottom = (ctx.canvas.height-view.f)/view.d;
-          const puffSizes = [1.52,1.26,1.13];
+          const puffSizes = [1.72,1.43,1.22];
           const drawLimb = (l) => {
             const W0 = l.width * U;
             const pts = l.now;
@@ -4106,21 +4243,19 @@
             if (pts.every(p => p[0] < left-pad) || pts.every(p => p[0] > right+pad) ||
                 pts.every(p => p[1] < top-pad) || pts.every(p => p[1] > bottom+pad)) return;
             const n = pts.length - 1;
-            const L = [];
-            const R = [];
+            const L = l.leftEdge, R = l.rightEdge;
             for (let i = 0; i <= n; i++) {
               const a = pts[Math.max(0, i - 1)];
               const b = pts[Math.min(n, i + 1)];
               const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-              const t = i / n;
-              const flare = l.parent < 0 ? 1 + .83 * Math.pow(1 - t, 6) + .21*Math.sin(t*9)**4
-                : 1 + .32*Math.exp(-t*15) + .09*Math.sin(t*13+l.phase);
-              const half = W0 * 0.5 * lerp(1, l.parent < 0 ? 0.62 : 0.10, t) * flare;
+              const half = l.halfWidth[i];
               const nx = (-(b[1] - a[1]) / d) * half;
               // Flatten the root flare where it disappears into the turf.
               const ny = l.parent < 0 && i === 0 ? 0 : ((b[0] - a[0]) / d) * half;
-              L.push([pts[i][0] + nx, pts[i][1] + ny]);
-              R.push([pts[i][0] - nx, pts[i][1] - ny]);
+              L[i][0] = pts[i][0]+nx;
+              L[i][1] = pts[i][1]+ny;
+              R[i][0] = pts[i][0]-nx;
+              R[i][1] = pts[i][1]-ny;
             }
             ctx.fillStyle = barkRGB;
             ctx.beginPath();
@@ -4165,47 +4300,58 @@
                   const f=(i-start)/(end-start);
                   ridge.push(grainPoint(i,k+.065*Math.sin(i*.72+j)+.091*Math.sin(f*Math.PI)));
                 }
-                ctx.fillStyle=j%3 ? "#321e302f" : "#f2ae852b";
+                ctx.fillStyle=j%3 ? "#23173163" : "#ee9e6f61";
                 ctx.beginPath(); softLine(ctx,ridge,true); ctx.fill();
               }
-              ctx.strokeStyle = barkLit;
+              ctx.strokeStyle = l.parent<0 ? "#ffc591aa" : barkLit;
               ctx.lineWidth = Math.max(0.8, W0 * 0.054);
               ctx.beginPath();
-              softLine(ctx, l.parent < 0 ? lit : lit.slice(3), true);
+              softLine(ctx, l.parent < 0 ? lit.slice(0,8) : lit.slice(3), true);
               ctx.stroke();
             }
           };
           const drawPuff = (p) => {
+            if (p.hidden) return;
             const r = p.r * U * bloom * puffSizes[p.tone];
             const reach = r*1.42;
             if (r < 1 || p.x > right+reach || p.x < left-reach ||
                 p.y < top-reach || p.y > bottom+reach) return;
+            const diameter = 2*r*view.a;
+            if (diameter > 160) {
+              // Close-ups use the original flower painting.
+              ctx.save();
+              ctx.translate(p.x,p.y);
+              ctx.rotate((p.column%4)*Math.PI/2);
+              ctx.drawImage(this.puffs[p.tone][p.v],-r,-r,2*r,2*r);
+              ctx.restore();
+              return;
+            }
+            const sheet = this.puffSheets[diameter <= 56 ? 0 : 1];
+            const size = sheet.height/3;
+            ctx.drawImage(sheet,p.column*size,p.tone*size,size,size,p.x-r,p.y-r,2*r,2*r);
+          };
+          // Weeping boughs follow their own joints as the tree sways.
+          const trail = (li,at,length,variant) => {
+            const [x,y]=this.tree.limbs[li].now[at];
+            const h=length*U*bloom, w=h*.417;
+            if (h<1 || x+w<left || x-w>right || y>bottom || y+h<top) return;
             ctx.save();
-            ctx.translate(p.x, p.y);
-            ctx.rotate(p.rot + this.wind(p.rot) * 0.06);
-            const sprites = 2*r*view.a < 100 ? this.smallPuffs : this.puffs;
-            ctx.drawImage(sprites[p.tone][p.v], -r, -r, r * 2, r * 2);
+            ctx.translate(x,y);
+            ctx.rotate(.045+.10*this.wind(at*.23+variant*.4)+.036*Math.sin(at*8));
+            ctx.drawImage(this.sprays[variant],-w*.5,0,w,h);
             ctx.restore();
           };
-          // Small hanging sprays on the open side of the crown.
-          for (const [li,at,length,lean] of [[1,11,.092,-.041],[1,8,.154,-.062],[2,11,.082,-.018],
-            [6,10,.093,.017],[8,4,.06,-.035],[8,11,.056,.02]]) {
-            const [x,y]=this.tree.limbs[li].now[at];
-            const dx=(lean+.018*this.wind(at*.16))*U, dy=length*U;
-            ctx.strokeStyle=barkRGB; ctx.lineWidth=Math.max(.6,U*.0024);
-            ctx.beginPath(); ctx.moveTo(x,y);
-            ctx.quadraticCurveTo(x+dx,y+dy*.26,x+dx,y+dy); ctx.stroke();
-            for(let i=0;i<5;i++){
-              const q=.23+i*.19, r=U*bloom*(.048-.006*i);
-              const X=x+dx*q*(2-q)+r*.26*Math.sin(4*i);
-              const Y=y+dy*q*(.52+.48*q);
-              if (r>.2) ctx.drawImage(this.puffs[i===1 ? 2 : 1][i%3],X-r,Y-r,2*r,2*r);
-            }
-          }
+          for(const [li,at,len,v] of [
+            [1,6,.22,0],[1,8,.28,4],[1,10,.21,2],[1,12,.31,1],
+            [10,4,.17,0],[10,7,.21,5],[10,9,.15,1],[10,12,.245,3],
+            [2,6,.23,3],[2,8,.18,4],[2,10,.30,0],[2,12,.19,1],
+            [11,5,.24,3],[11,9,.32,4],[11,11,.24,2],[11,12,.155,0],
+            [3,5,.155,2],[3,9,.26,5],[4,6,.20,4],[6,9,.22,2]
+          ]) trail(li,at,len,v);
           // Shaded blossoms, then wood, then the sunlit ones in front
           for (const p of this.tree.puffs) if (p.tone === 0) drawPuff(p);
           for (const l of this.tree.limbs) if (l.twig) drawLimb(l);
-          for (let i = SIDE_LIMBS + 1; i >= 1; i--) drawLimb(this.tree.limbs[i]);
+          for (let i = this.tree.branchCount - 1; i >= 1; i--) drawLimb(this.tree.limbs[i]);
           ctx.save();
           ctx.beginPath();
           ctx.rect(-w, -h, w * 4, h + this.tree.limbs[0].now[0][1]); // the trunk ends in the grass
@@ -4213,6 +4359,27 @@
           drawLimb(this.tree.limbs[0]);
           ctx.restore();
           for (const p of this.tree.puffs) if (p.tone !== 0) drawPuff(p);
+          // Fine flowering tips cascade in front of the darker boughs.
+          trail(1,5,.24,5);
+          trail(1,7,.31,3);
+          trail(1,9,.21,4);
+          trail(10,11,.22,1);
+          trail(2,7,.195,2);
+          trail(11,10,.23,0);
+          trail(3,6,.24,4);
+          // Morning light diffuses through the outermost blossom clusters.
+          if (dusk<.99 && bloom>.1) {
+            ctx.save();
+            for (const [li,at,r,a] of [[11,10,.49,.35],[7,10,.55,.24],[3,12,.55,.23],
+                [10,10,.42,.29],[1,5,.36,.33],[4,9,.43,.18]]) {
+              const [x,y]=this.tree.limbs[li].now[at];
+              const radius = r*U*bloom;
+              if (x+radius<left || x-radius>right || y+radius<top || y-radius>bottom) continue;
+              ctx.globalAlpha=a*(1-dusk)*bloom;
+              ctx.drawImage(glowSprites.ivory,x-radius,y-radius,2*radius,2*radius);
+            }
+            ctx.restore();
+          }
           // The branch that carries the chime runs in front of its blossoms, a few of them over it
           const bearer = this.tree.limbs[CHIME.limb];
           drawLimb(bearer);
@@ -4465,7 +4632,10 @@
 
         // Where the sun stands in the morning. There is one sun in this place: on the way to the
         // wind chime it only sinks into the evening
-        morningSun(w, h) { return { x: w * 0.23, y: h * 0.632, r: Math.min(w, h) * 0.066 }; }
+        morningSun(w, h) {
+          const x = w * lerp(.18,.23,smoothstep(.72,1.38,w/h));
+          return { x, y: h*.598, r: Math.min(w,h)*.066 };
+        }
 
         // The sky over the lake. evening 0: sunrise, 1: sunset · rain 1: clouds have taken the colour
         renderBackdrop(ctx, w, h, dx = 0, { evening = 0, rain = 0, sun = this.morningSun(w, h) } = {}) {
@@ -4551,10 +4721,22 @@
           ctx.rect(0, hy, w, h * 1.4);
           ctx.clip();
           ctx.translate(dx, 0);
+          // Carry a little of the rose light into the foreground water.
+          const span = Math.min(this.crownReach*.72,w*.64);
+          const cx = w-this.inset-span*.52+lean;
+          ctx.globalAlpha=.35;
+          ctx.drawImage(glowSprites.rose,cx-span*.78,hy-h*.085,span*1.56,h*.46);
+          ctx.globalAlpha=1;
+          for (let i=0;i<5;i++) {
+            const x = cx + span*(i-2)*.154;
+            const y = hy+h*(.07+.013*Math.sin(i*7.8));
+            drawDashes(ctx,x,y,y+h*(.06+.05*Math.sin(i*2.7)**2),
+              span*.103,"255, 194, 193",.32,this.time,7,3.8+i*1.7);
+          }
           // Blossoms, trunk and sunlight mirrored as soft dashes
           drawDashes(ctx, w - this.inset - U * 0.42 + lean, hy + 2, hy + h * 0.17, U * 0.40, "240, 170, 188", 0.52, this.time, 15, 0.6);
           drawDashes(ctx, w - this.inset - U * 0.72 + lean, hy + 4, hy + h * 0.12, U * 0.30, "246, 200, 208", 0.36, this.time, 10, 2.1);
-          if (sunlit) this.sunPath(ctx, w, h, w * 0.23, hy, 1);
+          if (sunlit) this.sunPath(ctx, w, h, this.morningSun(w,h).x, hy, 1);
           this.water.render(ctx, "255, 255, 250");
           ctx.restore();
         }
@@ -4593,28 +4775,7 @@
         render(ctx, w, h) {
           this.renderBase(ctx, w, h);
           this.drawPetals(ctx, false);
-          // Reuse the shore tint buffer in daylight. Camera moves need a fresh
-          // view every frame, while the resting tree sways slowly at 30 Hz.
-          const look = world.look(4, w);
-          if (tr) {
-            world.drawShores(ctx, w, h, look);
-          } else {
-            const tick = Math.floor(this.time * 30 + .5);
-            const b = world.buf, c = world.bufCtx;
-            if (this.shoreTick !== tick || b.width !== ctx.canvas.width || b.height !== ctx.canvas.height) {
-              if (b.width !== ctx.canvas.width) b.width = ctx.canvas.width;
-              if (b.height !== ctx.canvas.height) b.height = ctx.canvas.height;
-              c.setTransform(1,0,0,1,0,0);
-              c.clearRect(0,0,b.width,b.height);
-              c.setTransform(ctx.getTransform());
-              world.drawShores(c, w, h, look);
-              this.shoreTick = tick;
-            }
-            ctx.save();
-            ctx.setTransform(1,0,0,1,0,0);
-            ctx.drawImage(b,0,0);
-            ctx.restore();
-          }
+          world.drawShores(ctx, w, h, world.look(4, w));
           this.renderLights(ctx, w, h);
           this.drawPetals(ctx, true);
         }
@@ -4686,7 +4847,7 @@
           this.w = w;
           this.h = h;
           const m = this.unit = Math.min(w, h);
-          const d = Math.min(touchScreen.matches ? 1.5 : 2, window.devicePixelRatio || 1, 2200 / Math.max(w, h));
+          const d = window.devicePixelRatio || 1;
           this.sand.width = Math.ceil(w*d);
           // Paint beyond the top edge so the camera can pass below the meadow.
           this.sand.height = Math.ceil(h*1.12*d);
@@ -5344,10 +5505,8 @@
             // Painted by daylight in a buffer, then covered with the colour of the hour
             const b = this.buf;
             const c = this.bufCtx;
-            if (b.width !== ctx.canvas.width || b.height !== ctx.canvas.height) {
-              b.width = ctx.canvas.width;
-              b.height = ctx.canvas.height;
-            }
+            if (b.width !== ctx.canvas.width) b.width = ctx.canvas.width;
+            if (b.height !== ctx.canvas.height) b.height = ctx.canvas.height;
             c.setTransform(1, 0, 0, 1, 0, 0);
             const transform = ctx.getTransform();
             // The night view only paints a small island in the lower left.
@@ -5557,8 +5716,7 @@
           };
         }
 
-        resize(w, h, dpr) {
-          this.dpr = dpr;
+        resize() {
           // Allocate a full-screen layer only when a transition needs one.
           if (this.layer.canvas.width > 1) {
             this.layer.canvas.width = this.layer.canvas.height = 1;
@@ -5594,13 +5752,16 @@
           };
         }
 
-        paint(buf, w, h, draw) {
+        paint(buf, w, h, draw, firstRow = 0) {
           stillKey = null;
           if (buf.canvas.width !== canvas.width || buf.canvas.height !== canvas.height) {
             buf.canvas.width = canvas.width;
             buf.canvas.height = canvas.height;
-            buf.ctx.setTransform(this.dpr,0,0,this.dpr,0,0);
-          } else buf.ctx.clearRect(0, 0, w, h);
+            buf.ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+          } else {
+            const top = firstRow*h/buf.canvas.height;
+            buf.ctx.clearRect(0,top,w,h-top);
+          }
           buf.ctx.save();
           draw(buf.ctx);
           buf.ctx.restore();
@@ -5716,14 +5877,25 @@
           const up = hy - start;
           if (wet) canopy.rainLevel = weather * (1 - smoothstep(0.35, 0.75, p));
 
-          ctx.save();
-          ctx.translate(0, up);
-          if (V.view) V.renderBase(ctx, w, h, near, true, wet ? 1 - smoothstep(0.02, 0.46, u) : 1); // clouds put out the sunset
-          else V.renderBase(ctx, w, h);
-          ctx.restore();
+          const fill = smoothstep(0.04, 0.60, p);
+          const top = Math.max(0, hy);
+          // Skip the part of the valley hidden by opaque water. Keep one
+          // extra pixel behind the antialiased edge at the moving horizon.
+          if (top > 0 || fill < 1) {
+            ctx.save();
+            if (fill === 1) {
+              ctx.beginPath();
+              ctx.rect(0,0,w,top+1);
+              ctx.clip();
+            }
+            ctx.translate(0, up);
+            if (V.view) V.renderBase(ctx, w, h, near, true, wet ? 1 - smoothstep(0.02, 0.46, u) : 1);
+            else V.renderBase(ctx, w, h);
+            ctx.restore();
+          }
           if (tree) canopy.drawPetals(ctx, false, 1 - smoothstep(0.05, 0.6, p), up * 0.5, 0, near);
 
-          if (weather > 0) {
+          if (weather > 0 && (hy > 0 || p < .60)) {
             // Cloud light: grey above, a little deeper on the lake
             const g = ctx.createLinearGradient(0, hy - h * HZ, 0, hy + h * (1 - HZ));
             g.addColorStop(0, `rgba(104, 122, 130, ${(0.74 * weather).toFixed(3)})`);
@@ -5734,18 +5906,33 @@
             ctx.fillRect(0, 0, w, h);
           }
 
-          const fill = smoothstep(0.04, 0.60, p);
-          const top = Math.max(0, hy);
           if (fill > 0.002 && top < h - 1) {
-            this.paint(this.layer, w, h, (c) => {
-              if (y === 1) Y.render(c, w, h, { flower: false, motes: false, glow: smoothstep(0.62, 1, u) }); // the glow stays with the flower
+            // The lotus backdrop extends past its own bounds for other camera
+            // moves. Keep it below the horizon throughout this tilt, including
+            // the fully opaque part before the crossfade starts.
+            const lake = c => {
+              c.save();
+              c.beginPath();
+              c.rect(0,top,w,h-top);
+              c.clip();
+              c.translate(0,top);
+              c.scale(1,(h-top)/h);
+              if (y === 1) Y.render(c, w, h, { flower: false, motes: false, glow: smoothstep(0.62, 1, u) });
               else Y.render(c, w, h);
-            });
-            ctx.save();
-            ctx.globalAlpha = fill;
-            ctx.imageSmoothingQuality = "high";
-            ctx.drawImage(this.layer.canvas, 0, top, w, h - top);
-            ctx.restore();
+              c.restore();
+            };
+            if (fill === 1) lake(ctx);
+            else {
+              // Blend just the visible rows, one source pixel per screen pixel.
+              const layer = this.layer.canvas;
+              const row = Math.max(0, Math.floor(top*canvas.height/h)-1);
+              this.paint(this.layer,w,h,lake,row);
+              ctx.save();
+              ctx.setTransform(1,0,0,1,0,0);
+              ctx.globalAlpha = fill;
+              ctx.drawImage(layer,0,row,layer.width,layer.height-row,0,row,layer.width,layer.height-row);
+              ctx.restore();
+            }
           }
 
           if (tilt < 0.9995) {
@@ -6071,21 +6258,23 @@
           const dx = canopy.exitDistance(w) - turn;
           const hy = h * (HZ + cam);
           const dawn = Math.sin(day * Math.PI);
-          const sky = ctx.createLinearGradient(0, 0, h * 0.10 * day, h);
-          sky.addColorStop(0.0, colorRamp([[7, 16, 28], [44, 46, 92], [142, 116, 162], [236, 184, 204], [163, 189, 226]], day));
-          sky.addColorStop(0.55, colorRamp([[17, 40, 56], [92, 76, 122], [232, 134, 138], [252, 190, 184], [248, 180, 190]], day));
-          sky.addColorStop(1.0, colorRamp([[25, 56, 72], [146, 98, 122], [252, 168, 134], [254, 196, 160], [255, 208, 166]], day));
-          ctx.fillStyle = sky;
-          ctx.fillRect(0, 0, w, h);
-          this.faded(ctx, w, h, this.layer, 1 - smoothstep(0.02, 0.46, u), (c) => aurora.renderSky(c, w, h, cam, turn));
-          ctx.save();
-          ctx.globalCompositeOperation = "screen";
-          const sunX = (0.5 - pan) * canopy.exitDistance(w); // the sunrise passes by as well
-          ctx.globalAlpha = 0.62 * dawn;
-          ctx.drawImage(glowSprites.amber, sunX - w * 0.4, hy - h * 0.40, w * 1.8, h * 0.72);
-          ctx.globalAlpha = 0.40 * dawn;
-          ctx.drawImage(glowSprites.rose, sunX - w * 0.5, hy - h * 0.66, w * 2.0, h * 0.90);
-          ctx.restore();
+          if (u < .54) {
+            const sky = ctx.createLinearGradient(0, 0, h * 0.10 * day, h);
+            sky.addColorStop(0.0, colorRamp([[7, 16, 28], [44, 46, 92], [142, 116, 162], [236, 184, 204], [163, 189, 226]], day));
+            sky.addColorStop(0.55, colorRamp([[17, 40, 56], [92, 76, 122], [232, 134, 138], [252, 190, 184], [248, 180, 190]], day));
+            sky.addColorStop(1.0, colorRamp([[25, 56, 72], [146, 98, 122], [252, 168, 134], [254, 196, 160], [255, 208, 166]], day));
+            ctx.fillStyle = sky;
+            ctx.fillRect(0, 0, w, h);
+            this.faded(ctx, w, h, this.layer, 1 - smoothstep(0.02, 0.46, u), (c) => aurora.renderSky(c, w, h, cam, turn));
+            ctx.save();
+            ctx.globalCompositeOperation = "screen";
+            const sunX = (0.5 - pan) * canopy.exitDistance(w); // the sunrise passes by as well
+            ctx.globalAlpha = 0.62 * dawn;
+            ctx.drawImage(glowSprites.amber, sunX - w * 0.4, hy - h * 0.40, w * 1.8, h * 0.72);
+            ctx.globalAlpha = 0.40 * dawn;
+            ctx.drawImage(glowSprites.rose, sunX - w * 0.5, hy - h * 0.66, w * 2.0, h * 0.90);
+            ctx.restore();
+          }
           // Finish the sky blend while the disc is still behind the ridge.
           // The distant sun drifts less than the foreground during the pan.
           const sun = canopy.morningSun(w, h);
@@ -6169,19 +6358,10 @@
       const canvas = $("stage");
       const ctx = canvas.getContext("2d", { alpha: false });
       const grainTile = createGrainTile();
-      let grainPattern;
-
-      // Sample the paper texture once per resolution, not once per pixel per frame.
-      function prepareGrain(dpr) {
-        if (!grainTile) return;
-        const tile = document.createElement("canvas");
-        tile.width = tile.height = Math.round(grainTile.width * dpr);
-        const g = tile.getContext("2d");
-        g.scale(tile.width / grainTile.width, tile.height / grainTile.height);
-        g.fillStyle = g.createPattern(grainTile, "repeat");
-        g.fillRect(0,0,grainTile.width,grainTile.height);
-        grainPattern = ctx.createPattern(tile, "repeat");
-      }
+      // Keep paper texture at CSS resolution even when the canvas scales.
+      const paper = $("paper");
+      if (grainTile) paper.style.backgroundImage = `url(${grainTile.toDataURL()})`;
+      let lastGrain = -1;
 
       const controlsEl = $("controls");
       const menuButton = $("btnMenu");
@@ -6216,8 +6396,6 @@
 
       let width = 1;
       let height = 1;
-      let quality = 1;
-      let slowTime = 0, fastTime = 0;
       let lastDpr = 0;
       let lastProgress = -1, lastShown = -1;
       let lastSurfTime = -1;
@@ -6358,7 +6536,7 @@
       }
 
       function beginTransition(to) {
-        scenes[4].shoreTick = stillKey = null;
+        stillKey = null;
         if (activeIdx === 7 && to === 5) scenes[5].startShower();
         const r = morpher.route(activeIdx, to);
         tr = { from: activeIdx, to, ...r, t: 0, dir: 1, vel: 1, queued: null };
@@ -6402,21 +6580,20 @@
         const w = Math.max(1, window.innerWidth);
         const h = Math.max(1, window.innerHeight);
         const layoutChanged = !lastDpr || w !== width || h !== height;
-        // Limit the cost of the full-screen compositing buffers on dense phones.
-        const cap = touchScreen.matches ? Math.min(1.5, Math.sqrt(900000/(w*h))) : 2;
-        const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, cap) * quality);
+        // A camera move never changes the pixel density of the artwork.
+        const dpr = window.devicePixelRatio || 1;
         if (!force && !layoutChanged && dpr === lastDpr) return;
         width = w;
         height = h;
-        canvas.width = Math.round(width * dpr);
-        canvas.height = Math.round(height * dpr);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        scenes[4].shoreTick = stillKey = null;
-        if (lastDpr !== dpr) prepareGrain(dpr);
+        canvas.width = Math.max(1,Math.round(width*dpr));
+        canvas.height = Math.max(1,Math.round(height*dpr));
+        ctx.setTransform(canvas.width/width,0,0,canvas.height/height,0,0);
+        stillKey = null;
         lastDpr = dpr;
-        morpher.resize(width, height, dpr);
-        // Pixel-density changes must not reseed droplets or rebuild the shore.
+        morpher.resize();
+        // Only the sand cache also depends on the display pixel density.
         if (layoutChanged || force) for (const sc of scenes) sc.resize(width,height);
+        else scenes[7].resize(width,height);
       }
 
       $("btnPrev").addEventListener("click", () => {
@@ -6625,37 +6802,15 @@
       }
 
       function paintFrame() {
-        const grain = drawScene();
-        if (grainPattern) {
-          ctx.save();
-          ctx.setTransform(1,0,0,1,0,0);
-          ctx.globalAlpha = grain;
-          ctx.fillStyle = grainPattern;
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.restore();
+        const grain = Math.round(drawScene() * (1-introFade)*100);
+        if (grain !== lastGrain) {
+          paper.style.opacity = grain/100;
+          lastGrain = grain;
         }
         if (introFade > 0.004) {
           ctx.fillStyle = `rgba(9, 22, 28, ${easeInOutSine(introFade).toFixed(3)})`;
           ctx.fillRect(0, 0, width, height);
         }
-      }
-
-      // Use delivered frame intervals: Canvas calls can return before the GPU
-      // finishes painting. Ignore isolated stalls, and restore detail on recovery.
-      function adaptResolution(dt) {
-        if (dt >= .25 || window.devicePixelRatio <= 1) return;
-        const mobile = touchScreen.matches;
-        slowTime = Math.max(0, slowTime + dt * (dt > (mobile ? .028 : .038) ? 1 : -1.5));
-        fastTime = Math.max(0, fastTime + dt * (dt < .022 ? 1 : -2));
-        const floor = mobile ? 2/3 : .8;
-        const middle = mobile ? 5/6 : .9;
-        if (slowTime > (mobile ? .85 : 2) && quality > floor && lastDpr > 1) {
-          quality = quality === 1 ? middle : floor;
-        } else if (fastTime > 5 && quality < 1 && !tr) {
-          quality = quality <= floor ? middle : 1;
-        } else return;
-        slowTime = fastTime = 0;
-        needsResize = true;
       }
 
       let errorShown = false, rebuild = false;
@@ -6665,7 +6820,7 @@
         try {
           // Avoid drawing twice per 60 Hz interval on 120 Hz phones.
           if (touchScreen.matches && lastTime && now-lastTime < 10 && !needsResize) return;
-          if (needsResize) {
+          if (needsResize || lastDpr !== (window.devicePixelRatio || 1)) {
             applyResize(rebuild);
             rebuild = false;
           }
@@ -6676,7 +6831,6 @@
           const steps = Math.ceil(elapsed/.05);
           for (let i=0; i<steps; i++) advance(elapsed/steps);
           paintFrame();
-          adaptResolution(raw);
         } catch (err) {
           if (!errorShown) console.error("Stillness: a frame failed", err);
           errorShown = true;
@@ -6687,7 +6841,15 @@
       applyResize();
       updatePips();
       showSound();
-      requestAnimationFrame(frame);
+      // Prepare the noise, reverb and splash buffers before the first frame.
+      // Playback stays muted until the usual startup or user gesture.
+      if (soundOn) audio.init();
+      // Prime the pond cache under the opening fade. Start the animation
+      // clock on the next refresh so loading time never advances the fish.
+      requestAnimationFrame(() => {
+        try { paintFrame(); }
+        finally { requestAnimationFrame(frame); }
+      });
       setTimeout(() => { if (soundOn && audio.muted) startSound(); }, 600); // after the first frames are shown
     })();
   </script>
