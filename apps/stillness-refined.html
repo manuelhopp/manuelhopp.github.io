@@ -35,13 +35,13 @@
       cursor: pointer;
     }
 
-    /* Hide mouse cursor in fullscreen when controls are hidden */
+    /* Fullscreen cursor idle state is independent of the menu. */
     body.fs-active.fs-idle #stage {
       cursor: none;
     }
 
     /* Subtle frosted-glass bottom dock — zero text overlays anywhere on canvas */
-    #controls {
+    #controls, #btnMenu {
       position: fixed;
       left: 50%;
       bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) + 14px));
@@ -57,11 +57,11 @@
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
       color: #fff3dc;
-      transition: opacity .55s ease, visibility .55s, transform .55s ease,
+      transition: opacity .25s ease, visibility 0s, clip-path .38s cubic-bezier(.22,1,.36,1),
                   background-color 1.2s ease, border-color 1.2s ease, color 1.2s ease;
     }
 
-    #controls.light-ui {
+    #controls.light-ui, #controls.light-ui + #btnMenu {
       background: rgba(255, 246, 229, .81);
       border-color: rgba(74, 48, 47, .14);
       color: #47353b;
@@ -70,10 +70,34 @@
     #controls svg { width: 18px; height: 18px; }
     #controls svg[stroke] { stroke-width: 1.75; }
 
-    #controls.is-hidden {
+    #controls {
+      clip-path: inset(-5px round 100px);
+    }
+
+    #controls.is-collapsed {
+      clip-path: inset(4px calc(50% - 22px) round 100px);
       opacity: 0;
-      visibility: hidden; /* also takes the hidden buttons out of the Tab order */
-      transform: translate3d(-50%, 16px, 0);
+      visibility: hidden;
+      transition-delay: 0s, .3s, 0s, 0s, 0s, 0s;
+      pointer-events: none;
+    }
+
+    #btnMenu {
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      justify-content: center;
+      cursor: pointer;
+      opacity: .8;
+    }
+
+    #btnMenu:hover, #btnMenu:focus-visible { opacity: 1; }
+    #btnMenu:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+    #controls:not(.is-collapsed) + #btnMenu {
+      opacity: 0;
+      visibility: hidden;
+      transition-delay: 0s, .3s, 0s, 0s, 0s, 0s;
       pointer-events: none;
     }
 
@@ -199,7 +223,7 @@
 
     /* Compact touch spacing on narrow mobile screens */
     @media (max-width: 470px) {
-      #controls {
+      #controls, #btnMenu {
         padding: 3px 4px;
         gap: 0;
         bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 10px));
@@ -213,7 +237,7 @@
 
     /* Respect reduced-motion accessibility preferences smoothly */
     @media (prefers-reduced-motion: reduce) {
-      .ctrl-btn, .pip-track, #controls {
+      .ctrl-btn, .pip-track, #controls, #btnMenu {
         transition-duration: 0.15s;
       }
       .is-playing-audio .sw-1,
@@ -227,8 +251,8 @@
   <!-- Full-viewport generative artwork canvas (no text overlays) -->
   <canvas id="stage" role="img" aria-label="Stillness meditative generative animation"></canvas>
 
-  <!-- Minimal auto-hiding frosted-glass bottom controls (hidden immediately in fullscreen) -->
-  <nav id="controls" aria-label="Playback controls">
+  <!-- Only the menu button opens the dock. The canvas remains interactive. -->
+  <nav id="controls" class="is-collapsed" aria-label="Playback controls" inert>
     <button id="btnPrev" class="ctrl-btn" type="button" title="Previous scene (Left Arrow)" aria-label="Previous scene">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
         <path d="M15 18l-6-6 6-6" />
@@ -278,6 +302,14 @@
       </svg>
     </button>
   </nav>
+  <button id="btnMenu" type="button" aria-label="Show playback controls" title="Show playback controls"
+          aria-controls="controls" aria-expanded="false">
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+      <circle cx="5" cy="12" r="1.7" />
+      <circle cx="12" cy="12" r="1.7" />
+      <circle cx="19" cy="12" r="1.7" />
+    </svg>
+  </button>
 
   <script>
     (() => {
@@ -5943,6 +5975,7 @@
       }
 
       const controlsEl = $("controls");
+      const menuButton = $("btnMenu");
       const pipsEl = $("pips");
       const btnPlay = $("btnPlay");
       const btnSound = $("btnSound");
@@ -5988,7 +6021,8 @@
       let autoPlay = true;
       let lastTime = 0;
       let introFade = 1.0;
-      let hideTimer = null;
+      let collapseTimer = null;
+      let cursorTimer = null;
       let pseudoFullscreen = false;
 
       // The scene the viewer is heading for; the dock always shows this one
@@ -6011,7 +6045,6 @@
         btn.appendChild(track);
         btn.addEventListener("click", () => {
           goToScene(idx);
-          summonControls();
         });
         pipsEl.appendChild(btn);
         pipButtons[idx] = btn;
@@ -6027,25 +6060,54 @@
         $("iconCompress").style.display = fs ? "block" : "none";
         btnFull.setAttribute("aria-label", fs ? "Exit fullscreen" : "Enter fullscreen");
         btnFull.title = fs ? "Exit fullscreen (F)" : "Fullscreen (F)";
-        if (fs) hideControlsNow();
-        else summonControls();
+        collapseControls();
+        resetCursor();
       }
 
-      function hideControlsNow() {
-        clearTimeout(hideTimer);
-        hideTimer = null;
-        if (controlsEl.contains(document.activeElement)) document.activeElement.blur();
-        controlsEl.classList.add("is-hidden");
-        document.body.classList.add("fs-idle");
-      }
-
-      function summonControls(delayMs = 3800) {
-        if (controlsEl.classList.contains("is-hidden")) lastProgress = -1;
-        controlsEl.classList.remove("is-hidden");
+      function resetCursor() {
+        clearTimeout(cursorTimer);
         document.body.classList.remove("fs-idle");
-        clearTimeout(hideTimer);
-        hideTimer = setTimeout(hideControlsNow, delayMs);
+        if (isFullscreenActive()) {
+          cursorTimer = setTimeout(() => document.body.classList.add("fs-idle"), 3800);
+        }
       }
+
+      function collapseControls() {
+        if (controlsEl.inert) return;
+        clearTimeout(collapseTimer);
+        const returnFocus = controlsEl.contains(document.activeElement) &&
+                            document.activeElement.matches(":focus-visible");
+        controlsEl.inert = true;
+        controlsEl.classList.add("is-collapsed");
+        menuButton.setAttribute("aria-expanded", "false");
+        menuButton.inert = false;
+        if (returnFocus) requestAnimationFrame(() => menuButton.focus({preventScroll:true}));
+      }
+
+      function scheduleCollapse() {
+        clearTimeout(collapseTimer);
+        if (!controlsEl.inert && !controlsEl.querySelector(":focus-visible")) {
+          collapseTimer = setTimeout(collapseControls, 3800);
+        }
+      }
+
+      menuButton.addEventListener("click", e => {
+        lastProgress = -1;
+        controlsEl.inert = false;
+        controlsEl.classList.remove("is-collapsed");
+        menuButton.setAttribute("aria-expanded", "true");
+        menuButton.inert = true;
+        if (e.detail === 0) requestAnimationFrame(() => $("btnPrev").focus({preventScroll:true}));
+        scheduleCollapse();
+      });
+
+      // Interactions can extend the timeout, but never expand a closed dock.
+      controlsEl.addEventListener("pointerdown", () => clearTimeout(collapseTimer));
+      controlsEl.addEventListener("pointermove", scheduleCollapse);
+      controlsEl.addEventListener("pointerleave", scheduleCollapse);
+      controlsEl.addEventListener("click", scheduleCollapse);
+      controlsEl.addEventListener("focusin", scheduleCollapse);
+      controlsEl.addEventListener("focusout", () => queueMicrotask(scheduleCollapse));
 
       function toggleFullscreen() {
         if (document.fullscreenElement || document.webkitFullscreenElement) {
@@ -6058,7 +6120,7 @@
           updateFullscreenUI();
           return;
         }
-        // iPhones and sandboxed previews have no real fullscreen: hide the dock instead
+        // iPhones and sandboxed previews have no real fullscreen: collapse the dock instead
         const fallback = () => {
           pseudoFullscreen = true;
           updateFullscreenUI();
@@ -6147,11 +6209,9 @@
 
       $("btnPrev").addEventListener("click", () => {
         goToScene(stepFrom(targetIdx(), -1));
-        summonControls();
       });
       $("btnNext").addEventListener("click", () => {
         goToScene(stepFrom(targetIdx(), 1));
-        summonControls();
       });
 
       function togglePlay() {
@@ -6159,7 +6219,6 @@
         $("iconPause").style.display = autoPlay ? "block" : "none";
         $("iconPlay").style.display = autoPlay ? "none" : "block";
         btnPlay.setAttribute("aria-label", autoPlay ? "Pause cycling" : "Resume cycling");
-        summonControls();
       }
       btnPlay.addEventListener("click", togglePlay);
 
@@ -6190,7 +6249,6 @@
           soundOn = true; // also when the icon says "on" but the browser still holds audio back
           startSound();
         }
-        summonControls();
       }
 
       const unlockEvents = ["pointerup", "touchend", "click", "keydown"];
@@ -6226,17 +6284,12 @@
         stroke = { x: e.clientX, y: e.clientY };
         scenes[6].last = -1;
         audio.playTap(e.clientX / width, kind);
-        summonControls();
+        collapseControls();
       });
 
-      window.addEventListener("pointermove", (e) => {
-        if (e.pointerType === "mouse" && !isFullscreenActive() && !controlsEl.contains(e.target)) summonControls();
+      window.addEventListener("pointermove", e => {
+        if (e.pointerType === "mouse" && isFullscreenActive()) resetCursor();
       }, { passive: true });
-      controlsEl.addEventListener("pointerenter", (e) => {
-        if (e.pointerType === "mouse") clearTimeout(hideTimer);
-      });
-      controlsEl.addEventListener("pointerleave", () => summonControls());
-      controlsEl.addEventListener("focusin", () => summonControls(8000));
 
       document.addEventListener("fullscreenchange", updateFullscreenUI);
       document.addEventListener("webkitfullscreenchange", updateFullscreenUI);
@@ -6245,7 +6298,7 @@
       window.addEventListener("keydown", (e) => {
         if (e.ctrlKey || e.metaKey || e.altKey) return; // leave Ctrl+F and friends to the browser
         const onButton = e.target instanceof HTMLButtonElement;
-        if (e.key === "Tab") summonControls(8000);
+        if (e.key === "Escape") collapseControls();
         if (e.code === "Space") {
           if (onButton) return; // the focused button handles it
           e.preventDefault();
@@ -6254,17 +6307,14 @@
           return;
         } else if (e.code === "ArrowRight") {
           goToScene(stepFrom(targetIdx(), 1));
-          summonControls();
         } else if (e.code === "ArrowLeft") {
           goToScene(stepFrom(targetIdx(), -1));
-          summonControls();
         } else if (e.key === "m" || e.key === "M") {
           toggleSound();
         } else if (e.key === "f" || e.key === "F") {
           toggleFullscreen();
         } else if (e.key >= "1" && e.key <= String(scenes.length)) {
           goToScene(ORDER[parseInt(e.key, 10) - 1]);
-          summonControls();
         } else if (e.key === "Escape" && pseudoFullscreen) {
           pseudoFullscreen = false;
           updateFullscreenUI();
@@ -6335,7 +6385,7 @@
         }
 
         // The progress bar is 34 CSS pixels wide. Skip invisible and subpixel updates.
-        if (!tr && !controlsEl.classList.contains("is-hidden")) {
+        if (!tr && !controlsEl.inert) {
           const progress = Math.round(clamp(holdElapsed / HOLD_DURATION, 0, 1) * 256);
           if (progress !== lastProgress) {
             pipFills[activeIdx].style.setProperty("--elapsed", progress / 256);
@@ -6409,7 +6459,6 @@
       applyResize();
       updatePips();
       showSound();
-      summonControls(4200);
       requestAnimationFrame(frame);
       setTimeout(() => { if (soundOn && audio.muted) startSound(); }, 600); // after the first frames are shown
     })();
