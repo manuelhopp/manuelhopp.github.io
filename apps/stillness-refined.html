@@ -378,8 +378,47 @@
         ]),
       };
 
+      // These broad fields only contain gradients and diffuse light. Render
+      // them at screen-space CSS resolution, even when the camera is zoomed.
+      const lightLayer = document.createElement("canvas").getContext("2d");
+      function softLight(target, paint) {
+        const c = lightLayer;
+        const w = target.canvas.width, h = target.canvas.height;
+        if (w <= width || h <= height) {
+          target.save(); paint(target); target.restore(); return;
+        }
+        if (c.canvas.width !== width || c.canvas.height !== height) {
+          c.canvas.width = width;
+          c.canvas.height = height;
+        } else c.clearRect(0,0,width,height);
+        c.save();
+        const t = target.getTransform();
+        c.scale(width/w,height/h);
+        c.transform(t.a,t.b,t.c,t.d,t.e,t.f);
+        paint(c);
+        c.restore();
+        target.save();
+        target.setTransform(1,0,0,1,0,0);
+        target.drawImage(c.canvas,0,0,w,h);
+        target.restore();
+      }
+
+      // Stable scenes and transitions never need their backing store simultaneously.
+      let stillKey = null;
+      function stillBackground(target, key, paint) {
+        if (tr || target !== ctx) { paint(target); return; }
+        if (stillKey !== key) {
+          morpher.paint(morpher.layer,width,height,paint);
+          stillKey = key;
+        }
+        target.save();
+        target.setTransform(1,0,0,1,0,0);
+        target.drawImage(morpher.layer.canvas,0,0);
+        target.restore();
+      }
+
       // Tactile fine-art monochromatic paper/film grain tile
-      function createGrainPattern(targetCtx) {
+      function createGrainTile() {
         try {
           const tile = document.createElement("canvas");
           const size = 160;
@@ -396,7 +435,7 @@
             data[i + 3] = 24;
           }
           tctx.putImageData(img, 0, 0);
-          return targetCtx.createPattern(tile, "repeat");
+          return tile;
         } catch (_err) {
           return null;
         }
@@ -1997,27 +2036,29 @@
 
         render(ctx, w, h, oversizedBg = false, withPads = true, withHero = true) {
           ctx.save();
-          // Deep jade-teal pond backdrop
-          const bg = ctx.createRadialGradient(w * 0.34, h * 0.28, Math.min(w, h) * 0.06, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);
-          bg.addColorStop(0.0, "#2e6866");
-          bg.addColorStop(0.45, "#123c43");
-          bg.addColorStop(1.0, "#071820");
-          ctx.fillStyle = bg;
-          if (oversizedBg) ctx.fillRect(-w, -h, w * 3, h * 3);
-          else ctx.fillRect(0, 0, w, h);
+          stillBackground(ctx, this, ctx => {
+            // Deep jade-teal pond backdrop
+            const bg = ctx.createRadialGradient(w * 0.34, h * 0.28, Math.min(w, h) * 0.06, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);
+            bg.addColorStop(0.0, "#2e6866");
+            bg.addColorStop(0.45, "#123c43");
+            bg.addColorStop(1.0, "#071820");
+            ctx.fillStyle = bg;
+            if (oversizedBg) ctx.fillRect(-w, -h, w * 3, h * 3);
+            else ctx.fillRect(0, 0, w, h);
 
-          // Submerged river pebbles
-          for (const pb of this.pebbles) {
-            const pr = Math.min(w, h) * pb.r;
-            ctx.save();
-            ctx.translate(pb.nx * w, pb.ny * h);
-            ctx.rotate(pb.rot);
-            ctx.fillStyle = `rgba(${pb.tint}, ${pb.alpha})`;
-            ctx.beginPath();
-            ctx.ellipse(0, 0, pr, pr * pb.aspect, 0, 0, TAU);
-            ctx.fill();
-            ctx.restore();
-          }
+            // Submerged river pebbles
+            for (const pb of this.pebbles) {
+              const pr = Math.min(w, h) * pb.r;
+              ctx.save();
+              ctx.translate(pb.nx * w, pb.ny * h);
+              ctx.rotate(pb.rot);
+              ctx.fillStyle = `rgba(${pb.tint}, ${pb.alpha})`;
+              ctx.beginPath();
+              ctx.ellipse(0, 0, pr, pr * pb.aspect, 0, 0, TAU);
+              ctx.fill();
+              ctx.restore();
+            }
+          });
 
           // Drifting underwater sunlit caustics
           ctx.save();
@@ -2300,32 +2341,34 @@
           const breath = this.getBreath();
 
           ctx.save();
-          // Plum-indigo water at night
-          const bg = ctx.createRadialGradient(cx, cy, m * 0.05, cx, cy, Math.max(w, h) * 0.78);
-          bg.addColorStop(0.0, "#503b49");
-          bg.addColorStop(0.40, "#252536");
-          bg.addColorStop(1.0, "#091720");
-          ctx.fillStyle = bg;
-          ctx.fillRect(-w, -h, w * 3, h * 3); // larger than the frame: the camera travels over it
+          softLight(ctx, ctx => {
+            // Plum-indigo water at night
+            const bg = ctx.createRadialGradient(cx, cy, m * 0.05, cx, cy, Math.max(w, h) * 0.78);
+            bg.addColorStop(0.0, "#503b49");
+            bg.addColorStop(0.40, "#252536");
+            bg.addColorStop(1.0, "#091720");
+            ctx.fillStyle = bg;
+            ctx.fillRect(-w, -h, w * 3, h * 3); // larger than the frame: the camera travels over it
 
-          // The flower's glow mirrored on the water, breathing with it
-          ctx.save();
-          ctx.globalCompositeOperation = "screen";
-          ctx.globalAlpha = glow * lerp(0.30, 0.54, breath);
-          const gSize = m * lerp(0.40, 0.60, breath);
-          ctx.drawImage(glowSprites.rose, cx - gSize, cy - gSize, gSize * 2, gSize * 2);
-          ctx.globalAlpha = glow * lerp(0.20, 0.40, breath);
-          const iSize = m * lerp(0.20, 0.30, breath);
-          ctx.drawImage(glowSprites.ivory, cx - iSize, cy - iSize, iSize * 2, iSize * 2);
-          ctx.globalAlpha = 0.10;
-          for (let i = 0; i < 4; i++) {
-            const a = this.time * 0.05 + i * 1.7;
-            const r = m * (0.42 + 0.08 * i);
-            const x = cx + Math.cos(a) * w * 0.34;
-            const y = cy + Math.sin(a * 0.8 + i) * h * 0.36;
-            ctx.drawImage(glowSprites.violet, x - r, y - r * 0.8, r * 2, r * 1.6);
-          }
-          ctx.restore();
+            // The flower's glow mirrored on the water, breathing with it
+            ctx.save();
+            ctx.globalCompositeOperation = "screen";
+            ctx.globalAlpha = glow * lerp(0.30, 0.54, breath);
+            const gSize = m * lerp(0.40, 0.60, breath);
+            ctx.drawImage(glowSprites.rose, cx - gSize, cy - gSize, gSize * 2, gSize * 2);
+            ctx.globalAlpha = glow * lerp(0.20, 0.40, breath);
+            const iSize = m * lerp(0.20, 0.30, breath);
+            ctx.drawImage(glowSprites.ivory, cx - iSize, cy - iSize, iSize * 2, iSize * 2);
+            ctx.globalAlpha = 0.10;
+            for (let i = 0; i < 4; i++) {
+              const a = this.time * 0.05 + i * 1.7;
+              const r = m * (0.42 + 0.08 * i);
+              const x = cx + Math.cos(a) * w * 0.34;
+              const y = cy + Math.sin(a * 0.8 + i) * h * 0.36;
+              ctx.drawImage(glowSprites.violet, x - r, y - r * 0.8, r * 2, r * 1.6);
+            }
+            ctx.restore();
+          });
 
           this.water.render(ctx, "255, 224, 210");
 
@@ -2515,14 +2558,28 @@
 
         renderBase(ctx, w, h, cam = world.look(2, w).cam, turn = 0) {
           let horizonY = h * (HZ + cam);
-          const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
-          sky.addColorStop(0.0, "#0a1725");
-          sky.addColorStop(0.45, "#232b43");
-          sky.addColorStop(0.76, "#594052");
-          sky.addColorStop(0.92, "#965d52");
-          sky.addColorStop(1.0, "#b97a58");
-          ctx.fillStyle = sky;
-          ctx.fillRect(0, 0, w, horizonY + 4);
+          const mx = w * 0.78 - turn;
+          const my = h * 0.17;
+          const mr = Math.max(13, Math.min(w, h) * 0.032);
+          const drawSky = ctx => {
+            const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
+            sky.addColorStop(0.0, "#0a1725");
+            sky.addColorStop(0.45, "#232b43");
+            sky.addColorStop(0.76, "#594052");
+            sky.addColorStop(0.92, "#965d52");
+            sky.addColorStop(1.0, "#b97a58");
+            ctx.fillStyle = sky;
+            ctx.fillRect(0, 0, w, horizonY + 4);
+
+            ctx.save();
+            ctx.globalCompositeOperation = "screen";
+            ctx.globalAlpha = 0.30;
+            ctx.drawImage(glowSprites.ivory, mx - mr * 5, my - mr * 5, mr * 10, mr * 10);
+            ctx.globalAlpha = 0.30;
+            ctx.drawImage(glowSprites.amber, -w * 0.10, horizonY - h * 0.24, w * 1.2, h * 0.48);
+            ctx.restore();
+          };
+          stillBackground(ctx, this, drawSky);
 
           for (const st of this.stars) {
             const a = (0.20 + 0.55 * (0.5 + 0.5 * Math.sin(this.time * 0.8 + st.phase))) * (1 - st.y * 1.5);
@@ -2532,16 +2589,6 @@
             ctx.fill();
           }
 
-          const mx = w * 0.78 - turn;
-          const my = h * 0.17;
-          const mr = Math.max(13, Math.min(w, h) * 0.032);
-          ctx.save();
-          ctx.globalCompositeOperation = "screen";
-          ctx.globalAlpha = 0.30;
-          ctx.drawImage(glowSprites.ivory, mx - mr * 5, my - mr * 5, mr * 10, mr * 10);
-          ctx.globalAlpha = 0.30;
-          ctx.drawImage(glowSprites.amber, -w * 0.10, horizonY - h * 0.24, w * 1.2, h * 0.48);
-          ctx.restore();
           const ms = (mr / 60) * 160;
           ctx.drawImage(this.moon, mx - ms * 0.5, my - ms * 0.5, ms, ms);
 
@@ -2918,7 +2965,7 @@
           ctx.save();
           ctx.globalCompositeOperation = "screen";
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "high";
+          ctx.imageSmoothingQuality = "low";
           ctx.drawImage(this.silk, -2, 0, w + 4, horizonY);
           ctx.restore();
 
@@ -3598,8 +3645,14 @@
             g.addColorStop(1, lerpRGB(tones[r][1], tones[r][3], dusk));
             ctx.fillStyle = g;
             ctx.beginPath();
+            let count = 0;
             for (const b of this.rows[r]) {
               if (b.x < x0 || b.x > x1) continue;
+              if (++count === 33) {
+                ctx.fill();
+                ctx.beginPath();
+                count = 1;
+              }
               const bend = this.bendAt(b, time);
               const lean = bend * b.tall;
               const tipY = b.y - b.tall * (1 - 0.55 * Math.min(1, bend * bend));
@@ -3679,6 +3732,14 @@
           this.water = new Ripples();
           this.tree = this.growTree();
           this.puffs = this.paintPuffs();
+          this.smallPuffs = this.puffs.map(row => row.map(sprite => {
+            const c = document.createElement("canvas");
+            c.width = c.height = 128;
+            const g = c.getContext("2d");
+            g.imageSmoothingQuality = "high";
+            g.drawImage(sprite,0,0,128,128);
+            return c;
+          }));
           this.chime = new WindChime();
           this.meadow = new Meadow();
           this.seeded = false;
@@ -3811,6 +3872,9 @@
           const W = Math.min(w * .49, H * .86);
           const base = h * HZ;
           this.unit = (W + H * 0.62) * 0.5;
+          const resized = W !== this.treeW || H !== this.treeH || w !== this.layoutW || h !== this.layoutH;
+          this.layoutW = w;
+          this.layoutH = h;
           this.treeW = W;
           this.treeH = H;
           this.inset = W * .19;
@@ -3820,7 +3884,11 @@
             return [lerp(pts[i][0], pts[i + 1][0], k - i), lerp(pts[i][1], pts[i + 1][1], k - i)];
           };
           for (const l of this.tree.limbs) {
-            const rest = l.pts.map(([x, y]) => [w - this.inset - x * W, base - y * H]);
+            if (resized || !l.rest) {
+              l.rest = l.pts.map(([x,y]) => [w - this.inset - x*W, base - y*H]);
+              l.now = l.rest.map(() => [0,0]);
+            }
+            const rest = l.rest;
             let turn = 0;
             let jx = rest[0][0];
             let jy = rest[0][1];
@@ -3832,12 +3900,14 @@
             const own = -0.036 * l.swing * this.wind(l.phase + 0.35);
             l.turn = turn + own;
             const n = rest.length - 1;
-            l.now = rest.map(([x, y], i) => {
-              const a = turn + own * (i / n);
-              const dx = x - rest[0][0];
-              const dy = y - rest[0][1];
-              return [jx + dx * Math.cos(a) - dy * Math.sin(a), jy + dx * Math.sin(a) + dy * Math.cos(a)];
-            });
+            for (let i=0; i<=n; i++) {
+              const a = turn + own * (i/n);
+              const dx = rest[i][0] - rest[0][0];
+              const dy = rest[i][1] - rest[0][1];
+              const cos = Math.cos(a), sin = Math.sin(a);
+              l.now[i][0] = jx + dx*cos - dy*sin;
+              l.now[i][1] = jy + dx*sin + dy*cos;
+            }
           }
           for (const p of this.tree.puffs) {
             const l = this.tree.limbs[p.limb];
@@ -3883,7 +3953,7 @@
         // How far the camera must turn away until tree and bank are out of the frame
         exitDistance(w) { return Math.max(this.unit * 1.28, this.bankWidth(w)) + this.inset + 30; }
 
-        renderTree(ctx, w, h, { bloom = 1, shift = 0, dusk = 0 } = {}) {
+        renderTree(ctx, w, h, { bloom = 1, dusk = 0 } = {}) {
           this.bendTree(w, h);
           const meadow = this.meadow;
           if (meadow.w !== w || meadow.h !== h) meadow.sow(w, h);
@@ -3913,9 +3983,16 @@
           const barkLit = `rgba(${bark.map((v) => Math.min(255, v + 75))}, 0.35)`;
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
+          const view = ctx.getTransform();
+          const left = -view.e/view.a, right = (ctx.canvas.width-view.e)/view.a;
+          const top = -view.f/view.d, bottom = (ctx.canvas.height-view.f)/view.d;
+          const puffSizes = [1.52,1.26,1.13];
           const drawLimb = (l) => {
             const W0 = l.width * U;
             const pts = l.now;
+            const pad = 1.5*W0+2;
+            if (pts.every(p => p[0] < left-pad) || pts.every(p => p[0] > right+pad) ||
+                pts.every(p => p[1] < top-pad) || pts.every(p => p[1] > bottom+pad)) return;
             const n = pts.length - 1;
             const L = [];
             const R = [];
@@ -3987,12 +4064,15 @@
             }
           };
           const drawPuff = (p) => {
-            const r = p.r * U * bloom * [1.52,1.26,1.13][p.tone];
-            if (r < 1 || p.x + shift > w + r || p.x + shift < -r) return;
+            const r = p.r * U * bloom * puffSizes[p.tone];
+            const reach = r*1.42;
+            if (r < 1 || p.x > right+reach || p.x < left-reach ||
+                p.y < top-reach || p.y > bottom+reach) return;
             ctx.save();
             ctx.translate(p.x, p.y);
             ctx.rotate(p.rot + this.wind(p.rot) * 0.06);
-            ctx.drawImage(this.puffs[p.tone][p.v], -r, -r, r * 2, r * 2);
+            const sprites = 2*r*view.a < 100 ? this.smallPuffs : this.puffs;
+            ctx.drawImage(sprites[p.tone][p.v], -r, -r, r * 2, r * 2);
             ctx.restore();
           };
           // Small hanging sprays on the open side of the crown.
@@ -4272,30 +4352,33 @@
           const m = Math.min(w, h);
           const hue = (a, b, m, c) => via3(mix3(a, b, evening), m, c, rain);
           ctx.save();
-          const bg = ctx.createLinearGradient(0, 0, h * 0.10 * (1 - evening), h);
-          for (const [p, q, a, b, mid, c] of SKY) bg.addColorStop(lerp(p, q, evening), `rgb(${hue(a, b, mid, c)})`);
-          ctx.fillStyle = bg;
-          ctx.fillRect(0, -h, w, h * 3); // larger than the frame, for the camera moves
-          ctx.translate(dx, 0);
-
-          ctx.save();
-          ctx.globalCompositeOperation = "screen";
-          const day = (1 - evening) * (1 - rain);
-          if (day > 0.01) {
-            for (const b of this.bokeh) {
-              const br = m * b.r;
-              ctx.globalAlpha = (0.22 + 0.08 * Math.sin(this.time * 0.45 + b.phase)) * day;
-              ctx.drawImage(glowSprites.ivory, b.nx * w - br, b.ny * h - br, br * 2, br * 2);
-            }
-          }
           const { x: sx, y: sy, r: sr } = sun;
           const clear = 1 - smoothstep(0, 0.85, rain);
-          const halo = lerp(1, 0.62, evening);
-          ctx.globalAlpha = lerp(0.62, 0.78, evening) * clear;
-          ctx.drawImage(glowSprites.amber, sx - sr * 11 * halo, sy - sr * 8 * halo, sr * 22 * halo, sr * 16 * halo);
-          ctx.globalAlpha = 0.60 * (1 - evening) * clear;
-          ctx.drawImage(glowSprites.ivory, sx - sr * 5, sy - sr * 4.4, sr * 10, sr * 8.8);
-          ctx.restore();
+          softLight(ctx, ctx => {
+            const bg = ctx.createLinearGradient(0, 0, h * 0.10 * (1 - evening), h);
+            for (const [p, q, a, b, mid, c] of SKY) bg.addColorStop(lerp(p, q, evening), `rgb(${hue(a, b, mid, c)})`);
+            ctx.fillStyle = bg;
+            ctx.fillRect(0, -h, w, h * 3); // larger than the frame, for the camera moves
+            ctx.translate(dx, 0);
+
+            ctx.save();
+            ctx.globalCompositeOperation = "screen";
+            const day = (1 - evening) * (1 - rain);
+            if (day > 0.01) {
+              for (const b of this.bokeh) {
+                const br = m * b.r;
+                ctx.globalAlpha = (0.22 + 0.08 * Math.sin(this.time * 0.45 + b.phase)) * day;
+                ctx.drawImage(glowSprites.ivory, b.nx * w - br, b.ny * h - br, br * 2, br * 2);
+              }
+            }
+            const halo = lerp(1, 0.62, evening);
+            ctx.globalAlpha = lerp(0.62, 0.78, evening) * clear;
+            ctx.drawImage(glowSprites.amber, sx - sr * 11 * halo, sy - sr * 8 * halo, sr * 22 * halo, sr * 16 * halo);
+            ctx.globalAlpha = 0.60 * (1 - evening) * clear;
+            ctx.drawImage(glowSprites.ivory, sx - sr * 5, sy - sr * 4.4, sr * 10, sr * 8.8);
+            ctx.restore();
+          });
+          ctx.translate(dx,0);
           ctx.globalAlpha = clear;
           const disc = ctx.createLinearGradient(0, sy - sr, 0, sy + sr);
           disc.addColorStop(0, `rgb(${mix3([255, 241, 220], [255, 243, 207], evening)})`);
@@ -4943,7 +5026,7 @@
 
         render(ctx, w, h, above = false) {
           ctx.save();
-          this.drawLake(ctx,w,h,above);
+          stillBackground(ctx, this, c => this.drawLake(c,w,h,above));
           this.drawDrops(ctx,w,h);
           this.drawStreaks(ctx,w,h,1);
           this.drawMist(ctx,w,h);
@@ -5038,7 +5121,7 @@
             if (look.turn < 0.001) return; // the tree is outside the frame
             c.save();
             c.translate(dx, 0);
-            canopy.renderTree(c, w, h, { bloom, shift: dx, dusk: look.dusk || 0 });
+            canopy.renderTree(c, w, h, { bloom, dusk: look.dusk || 0 });
             c.translate(this.treeLampX(w), h * (HZ + 0.004));
             this.drawLamp(c, this.lampSize(w, h));
             c.restore();
@@ -5054,18 +5137,28 @@
               b.height = ctx.canvas.height;
             }
             c.setTransform(1, 0, 0, 1, 0, 0);
-            c.clearRect(0, 0, b.width, b.height);
-            c.setTransform(ctx.getTransform());
+            const transform = ctx.getTransform();
+            // The night view only paints a small island in the lower left.
+            const leftOnly = look.turn < .001 && transform.b === 0 && transform.c === 0 && transform.a > 0;
+            const right = leftOnly ? Math.min(b.width, Math.ceil(transform.e + transform.a*(this.shoreWidth(w)+3))) : b.width;
+            const top = leftOnly ? Math.max(0, Math.floor(transform.f + transform.d*(h*HZ - Math.max(100,h*.28)))) : 0;
+            if (right <= 0 || top >= b.height) {
+              this.drawLampLight(ctx, w, h, look);
+              ctx.restore();
+              return;
+            }
+            c.clearRect(0, top, right, b.height-top);
+            c.setTransform(transform);
             paint(c);
             c.setTransform(1, 0, 0, 1, 0, 0);
             c.save();
             c.globalCompositeOperation = "source-atop";
             c.fillStyle = `rgba(${look.tint}, ${look.dark.toFixed(4)})`;
-            c.fillRect(0, 0, b.width, b.height);
+            c.fillRect(0, top, right, b.height-top);
             c.restore();
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.drawImage(b, 0, 0);
+            ctx.drawImage(b,0,top,right,b.height-top,0,top,right,b.height-top);
             ctx.restore();
           }
           this.drawLampLight(ctx, w, h, look);
@@ -5214,9 +5307,7 @@
             const canvas = document.createElement("canvas");
             return { canvas, ctx: canvas.getContext("2d", { alpha: true }) };
           };
-          this.A = make();
-          this.B = make();
-          this.M = make();
+          this.layer = make();
           this.matte = make();
           this.matte.canvas.width = this.matte.canvas.height = 160;
           // One soft edge, reused for every column or row of a wavy matte
@@ -5255,10 +5346,10 @@
         }
 
         resize(w, h, dpr) {
-          for (const b of [this.A, this.B, this.M]) {
-            b.canvas.width = Math.round(w * dpr);
-            b.canvas.height = Math.round(h * dpr);
-            b.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          this.dpr = dpr;
+          // Allocate a full-screen layer only when a transition needs one.
+          if (this.layer.canvas.width > 1) {
+            this.layer.canvas.width = this.layer.canvas.height = 1;
           }
         }
 
@@ -5292,48 +5383,19 @@
         }
 
         paint(buf, w, h, draw) {
-          buf.ctx.clearRect(0, 0, w, h);
+          stillKey = null;
+          if (buf.canvas.width !== canvas.width || buf.canvas.height !== canvas.height) {
+            buf.canvas.width = canvas.width;
+            buf.canvas.height = canvas.height;
+            buf.ctx.setTransform(this.dpr,0,0,this.dpr,0,0);
+          } else buf.ctx.clearRect(0, 0, w, h);
           buf.ctx.save();
           draw(buf.ctx);
           buf.ctx.restore();
         }
 
-        // Keep only the part of `buf` the matte allows, then lay it on ctx.
-        // `zoom` must be >= 1, otherwise the buffer's straight edges would show.
-        composite(ctx, w, h, buf, drawMatte, alpha = 1, zoom = 1) {
-          if (alpha <= 0.003) return;
-          const m = this.M.ctx;
-          m.save();
-          m.clearRect(0, 0, w, h);
-          drawMatte(m);
-          m.globalAlpha = 1;
-          m.globalCompositeOperation = "source-in";
-          if (zoom > 1.0005) {
-            m.translate(w * 0.5, h * 0.5);
-            m.scale(zoom, zoom);
-            m.translate(-w * 0.5, -h * 0.5);
-          }
-          m.drawImage(buf.canvas, 0, 0, w, h);
-          m.restore();
-          ctx.save();
-          ctx.globalAlpha = alpha;
-          ctx.drawImage(this.M.canvas, 0, 0, w, h);
-          ctx.restore();
-        }
-
-        radial(ctx, w, h, buf, cx, cy, rIn, rOut, alpha, zoom) {
-          this.composite(ctx, w, h, buf, (m) => {
-            const R = Math.max(2, rOut);
-            const g = m.createRadialGradient(cx, cy, clamp(rIn, 0, R - 1), cx, cy, R);
-            for (let i = 0; i <= 6; i++) g.addColorStop(i / 6, `rgba(255,255,255,${(1 - smoothstep(0, 1, i / 6)).toFixed(3)})`);
-            m.fillStyle = g;
-            m.fillRect(0, 0, w, h);
-          }, alpha, zoom);
-        }
-
         // Wavy matte. side "top"/"left": opaque before the line; "bottom"/"right": after it
-        wave(ctx, w, h, buf, line, feather, side, alpha = 1, zoom = 1) {
-          if (alpha <= 0.003) return;
+        wave(ctx, w, h, buf, line, feather, side) {
           const N = 160;
           const t = this.matte.ctx;
           t.save();
@@ -5351,19 +5413,24 @@
             t.drawImage(this.ramp.canvas, 0, 0, 1, 128, i, mid - f, 1, f * 2);
           }
           t.restore();
-          this.composite(ctx, w, h, buf, (m) => {
-            m.imageSmoothingEnabled = true;
-            m.imageSmoothingQuality = "high";
-            m.drawImage(this.matte.canvas, 0, 0, w, h);
-          }, alpha, zoom);
+          // The source is disposable. Apply the matte in place instead of
+          // copying the whole image through a second full-size canvas.
+          const m = buf.ctx;
+          m.save();
+          m.globalCompositeOperation = "destination-in";
+          m.imageSmoothingEnabled = true;
+          m.imageSmoothingQuality = "low";
+          m.drawImage(this.matte.canvas, 0, 0, w, h);
+          m.restore();
+          ctx.drawImage(buf.canvas, 0, 0, w, h);
         }
 
         dissolve(ctx, w, h, u, a, b) {
           a.render(ctx, w, h);
-          this.paint(this.B, w, h, (c) => b.render(c, w, h));
+          this.paint(this.layer, w, h, (c) => b.render(c, w, h));
           ctx.save();
           ctx.globalAlpha = smoothstep(0, 1, u);
-          ctx.drawImage(this.B.canvas, 0, 0, w, h);
+          ctx.drawImage(this.layer.canvas, 0, 0, w, h);
           ctx.restore();
         }
 
@@ -5405,7 +5472,7 @@
             pond.render(ctx, w, h, true, true, false);
             ctx.restore();
           }
-          this.faded(ctx, w, h, this.B, evening, (c) => lotus.render(c, w, h, { flower: false, motes: false, glow: smoothstep(0.55, 1, u) }));
+          this.faded(ctx, w, h, this.layer, evening, (c) => lotus.render(c, w, h, { flower: false, motes: false, glow: smoothstep(0.55, 1, u) }));
           st.pad = 1 - smoothstep(0.30, 0.78, u);
           st.detail = smoothstep(0.15, 0.85, u);
           world.drawLotus(ctx, st);
@@ -5458,14 +5525,14 @@
           const fill = smoothstep(0.04, 0.60, p);
           const top = Math.max(0, hy);
           if (fill > 0.002 && top < h - 1) {
-            this.paint(this.B, w, h, (c) => {
+            this.paint(this.layer, w, h, (c) => {
               if (y === 1) Y.render(c, w, h, { flower: false, motes: false, glow: smoothstep(0.62, 1, u) }); // the glow stays with the flower
               else Y.render(c, w, h);
             });
             ctx.save();
             ctx.globalAlpha = fill;
             ctx.imageSmoothingQuality = "high";
-            ctx.drawImage(this.B.canvas, 0, top, w, h - top);
+            ctx.drawImage(this.layer.canvas, 0, top, w, h - top);
             ctx.restore();
           }
 
@@ -5596,14 +5663,14 @@
           const water = shore.render(ctx,w,h,c => {
             c.save();
             c.setTransform(screen);
-            this.faded(c,w,h,this.B,cool,b => rain.drawLake(b,w,h,false));
+            this.faded(c,w,h,this.layer,cool,b => rain.drawLake(b,w,h,false));
             c.restore();
           });
           ctx.clip(water);
           ctx.setTransform(screen);
           // The first impacts are already in the foreground at the onset
           // of rain. Carry them with the same camera as the last petals.
-          this.faded(ctx,w,h,this.B,drizzle,c => {
+          this.faded(ctx,w,h,this.layer,drizzle,c => {
             c.translate(w*.5,(.79-distance)*h*heightScale);
             c.scale(zoom/1.26,heightScale/(1.26*.42/.73));
             c.translate(-w*.5,0);
@@ -5708,8 +5775,8 @@
           if (u > 0) {
             ctx.fillStyle = `rgba(9, 20, 33, ${(0.62 * easeInOutSine(clamp(u / 0.8, 0, 1))).toFixed(4)})`;
             ctx.fillRect(0, 0, w, h);
-            this.paint(this.B, w, h, (c) => aurora.renderBase(c, w, h, look.cam));
-            this.wave(ctx, w, h, this.B, (t) => lerp(-0.60, 1.60, p) + Math.sin(t * TAU * 1.1 + u * 2.4) * 0.05 * env, 0.55, "top");
+            this.paint(this.layer, w, h, (c) => aurora.renderBase(c, w, h, look.cam));
+            this.wave(ctx, w, h, this.layer, (t) => lerp(-0.60, 1.60, p) + Math.sin(t * TAU * 1.1 + u * 2.4) * 0.05 * env, 0.55, "top");
           }
           world.drawShores(ctx, w, h, look);
 
@@ -5751,7 +5818,7 @@
           const turn = world.turnPx(w, look);
           const dx = canopy.exitDistance(w) - turn;
           lan.renderBase(ctx, w, h, look.cam, turn);
-          this.faded(ctx, w, h, this.B, p, (c) => canopy.renderBase(c, w, h, look.cam, turn));
+          this.faded(ctx, w, h, this.layer, p, (c) => canopy.renderBase(c, w, h, look.cam, turn));
           canopy.drawPetals(ctx, false, smoothstep(0.20, 0.55, u), 0, dx);
           world.drawShores(ctx, w, h, look);
           ctx.save();
@@ -5779,7 +5846,7 @@
           sky.addColorStop(1.0, colorRamp([[25, 56, 72], [146, 98, 122], [252, 168, 134], [254, 196, 160], [255, 208, 166]], day));
           ctx.fillStyle = sky;
           ctx.fillRect(0, 0, w, h);
-          this.faded(ctx, w, h, this.A, 1 - smoothstep(0.02, 0.46, u), (c) => aurora.renderSky(c, w, h, cam, turn));
+          this.faded(ctx, w, h, this.layer, 1 - smoothstep(0.02, 0.46, u), (c) => aurora.renderSky(c, w, h, cam, turn));
           ctx.save();
           ctx.globalCompositeOperation = "screen";
           const sunX = (0.5 - pan) * canopy.exitDistance(w); // the sunrise passes by as well
@@ -5788,7 +5855,7 @@
           ctx.globalAlpha = 0.40 * dawn;
           ctx.drawImage(glowSprites.rose, sunX - w * 0.5, hy - h * 0.66, w * 2.0, h * 0.90);
           ctx.restore();
-          this.faded(ctx, w, h, this.B, smoothstep(0.46, 1.0, u), (c) => canopy.renderBackdrop(c, w, h, dx));
+          this.faded(ctx, w, h, this.layer, smoothstep(0.46, 1.0, u), (c) => canopy.renderBackdrop(c, w, h, dx));
 
           const tint = [[[70, 64, 108], [182, 116, 140], [230, 180, 186]], [[56, 54, 94], [146, 106, 136], [212, 178, 176]], [[42, 44, 78], [116, 88, 120], [190, 160, 162]]];
           const look = world.mixLook(world.look(3, w), world.look(4, w), pan);
@@ -5800,7 +5867,7 @@
 
           aurora.renderWater(ctx, w, h);
           ctx.restore();
-          this.faded(ctx, w, h, this.A, smoothstep(0.26, 0.90, u), (c) => {
+          this.faded(ctx, w, h, this.layer, smoothstep(0.26, 0.90, u), (c) => {
             c.translate(0, cam * h);
             canopy.renderWater(c, w, h, dx);
           });
@@ -5826,13 +5893,13 @@
           scenes[a].render(ctx, w, h);
           ctx.restore();
           if (u <= 0) return;
-          this.paint(this.B, w, h, (c) => {
+          this.paint(this.layer, w, h, (c) => {
             c.translate(0, (way - e) * h);
             if (b === 0) scenes[0].render(c, w, h, true);
             else scenes[1].render(c, w, h);
           });
           // The two waters blend in the stretch between them; the blend moves with the sheet
-          this.wave(ctx, w, h, this.B, (t) => 1.12 - e + Math.sin(t * TAU * 0.8) * 0.01, 0.11, "bottom");
+          this.wave(ctx, w, h, this.layer, (t) => 1.12 - e + Math.sin(t * TAU * 0.8) * 0.01, 0.11, "bottom");
 
           // That stretch is lit and has a few last raindrops, so the way over is never empty
           const mid = Math.sin(u * Math.PI);
@@ -5860,7 +5927,20 @@
       const $ = (id) => document.getElementById(id);
       const canvas = $("stage");
       const ctx = canvas.getContext("2d", { alpha: false });
-      const grainPattern = createGrainPattern(ctx);
+      const grainTile = createGrainTile();
+      let grainPattern;
+
+      // Sample the paper texture once per resolution, not once per pixel per frame.
+      function prepareGrain(dpr) {
+        if (!grainTile) return;
+        const tile = document.createElement("canvas");
+        tile.width = tile.height = Math.round(grainTile.width * dpr);
+        const g = tile.getContext("2d");
+        g.scale(tile.width / grainTile.width, tile.height / grainTile.height);
+        g.fillStyle = g.createPattern(grainTile, "repeat");
+        g.fillRect(0,0,grainTile.width,grainTile.height);
+        grainPattern = ctx.createPattern(tile, "repeat");
+      }
 
       const controlsEl = $("controls");
       const pipsEl = $("pips");
@@ -5894,8 +5974,12 @@
 
       let width = 1;
       let height = 1;
-      let quality = 1;        // lowered step by step if the device cannot keep up
-      let slowTime = 0;
+      let quality = 1;
+      let slowTime = 0, fastTime = 0;
+      let lastDpr = 0;
+      let lastProgress = -1, lastShown = -1;
+      let lastSurfTime = -1;
+      const touchScreen = window.matchMedia("(any-pointer: coarse)");
       let needsResize = true;
 
       let activeIdx = 0;      // scene on screen, or the one a transition started from
@@ -5956,6 +6040,7 @@
       }
 
       function summonControls(delayMs = 3800) {
+        if (controlsEl.classList.contains("is-hidden")) lastProgress = -1;
         controlsEl.classList.remove("is-hidden");
         document.body.classList.remove("fs-idle");
         clearTimeout(hideTimer);
@@ -5990,6 +6075,7 @@
       }
 
       function updatePips() {
+        lastProgress = -1;
         const t = targetIdx();
         pipButtons.forEach((btn, idx) => {
           const on = idx === t;
@@ -6039,16 +6125,24 @@
         updatePips();
       }
 
-      function applyResize() {
+      function applyResize(force = false) {
         needsResize = false;
-        width = Math.max(1, window.innerWidth);
-        height = Math.max(1, window.innerHeight);
+        const w = Math.max(1, window.innerWidth);
+        const h = Math.max(1, window.innerHeight);
+        const layoutChanged = !lastDpr || w !== width || h !== height;
         const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2) * quality);
+        if (!force && !layoutChanged && dpr === lastDpr) return;
+        width = w;
+        height = h;
         canvas.width = Math.round(width * dpr);
         canvas.height = Math.round(height * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        stillKey = null;
+        if (lastDpr !== dpr) prepareGrain(dpr);
+        lastDpr = dpr;
         morpher.resize(width, height, dpr);
-        for (const sc of scenes) sc.resize(width, height);
+        // Pixel-density changes must not reseed droplets or rebuild the shore.
+        if (layoutChanged || force) for (const sc of scenes) sc.resize(width,height);
       }
 
       $("btnPrev").addEventListener("click", () => {
@@ -6212,7 +6306,10 @@
         }
         for (const i of live) scenes[i].update(dt);
 
-        if (audio.running && audio.surf && live.has(7) && !audio.muted) {
+        // Web Audio interpolates the slow surge between parameter changes.
+        if (audio.running && audio.surf && live.has(7) && !audio.muted &&
+            audio.ctx.currentTime - lastSurfTime >= .08) {
+          lastSurfTime = audio.ctx.currentTime;
           const wash = scenes[7].wash(), now = audio.ctx.currentTime;
           audio.surf.freq.setTargetAtTime(340 + 780*wash, now, .22);
           audio.surf.gain.setTargetAtTime(.052 + .12*wash, now, .43);
@@ -6237,19 +6334,29 @@
           }
         }
 
-        const t = targetIdx();
-        if (!tr) pipFills[t].style.setProperty("--elapsed", clamp(holdElapsed / HOLD_DURATION, 0, 1).toFixed(4));
+        // The progress bar is 34 CSS pixels wide. Skip invisible and subpixel updates.
+        if (!tr && !controlsEl.classList.contains("is-hidden")) {
+          const progress = Math.round(clamp(holdElapsed / HOLD_DURATION, 0, 1) * 256);
+          if (progress !== lastProgress) {
+            pipFills[activeIdx].style.setProperty("--elapsed", progress / 256);
+            lastProgress = progress;
+          }
+        }
         const shown = tr ? (tr.t < 0.5 ? tr.from : tr.to) : activeIdx;
-        controlsEl.classList.toggle("light-ui", scenes[shown].lightUI);
+        if (shown !== lastShown) {
+          controlsEl.classList.toggle("light-ui", scenes[shown].lightUI);
+          lastShown = shown;
+        }
       }
 
       function paintFrame() {
         const grain = drawScene();
         if (grainPattern) {
           ctx.save();
+          ctx.setTransform(1,0,0,1,0,0);
           ctx.globalAlpha = grain;
           ctx.fillStyle = grainPattern;
-          ctx.fillRect(0, 0, width, height);
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.restore();
         }
         if (introFade > 0.004) {
@@ -6258,29 +6365,44 @@
         }
       }
 
-      let errorShown = false;
+      // Use delivered frame intervals: Canvas calls can return before the GPU
+      // finishes painting. Ignore isolated stalls, and restore detail on recovery.
+      function adaptResolution(dt) {
+        if (dt >= .25 || window.devicePixelRatio <= 1) return;
+        slowTime = Math.max(0, slowTime + dt * (dt > .038 ? 1 : -1.5));
+        fastTime = Math.max(0, fastTime + dt * (dt < .022 ? 1 : -2));
+        if (slowTime > 2 && quality > .8) {
+          quality = quality === 1 ? .9 : .8;
+        } else if (fastTime > 5 && quality < 1 && !tr) {
+          quality = quality === .8 ? .9 : 1;
+        } else return;
+        slowTime = fastTime = 0;
+        needsResize = true;
+      }
+
+      let errorShown = false, rebuild = false;
       function frame(now) {
         requestAnimationFrame(frame);
+        if (document.hidden) return;
         try {
-          if (needsResize) applyResize(); // resized and repainted in one frame, so no blank flash
-          const raw = lastTime ? (now - lastTime) * 0.001 : 1 / 60;
-          lastTime = now;
-          const t0 = performance.now();
-          advance(clamp(raw, 0.001, 0.05));
-          paintFrame();
-
-          // Only a long run of slow, busy frames lowers the resolution
-          const busy = performance.now() - t0;
-          slowTime = raw > 0.026 && raw < 0.5 && busy > 13 ? slowTime + raw : Math.max(0, slowTime - raw * 0.5);
-          if (slowTime > 2 && quality > 0.55) {
-            quality -= 0.2;
-            slowTime = 0;
-            needsResize = true;
+          // Avoid drawing twice per 60 Hz interval on 120 Hz phones.
+          if (touchScreen.matches && lastTime && now-lastTime < 10 && !needsResize) return;
+          if (needsResize) {
+            applyResize(rebuild);
+            rebuild = false;
           }
+          const raw = lastTime ? (now - lastTime) * .001 : 1 / 60;
+          lastTime = now;
+          // Keep the 24-second hold and transition timing through missed frames.
+          const elapsed = clamp(raw,.001,.15);
+          const steps = Math.ceil(elapsed/.05);
+          for (let i=0; i<steps; i++) advance(elapsed/steps);
+          paintFrame();
+          adaptResolution(raw);
         } catch (err) {
           if (!errorShown) console.error("Stillness: a frame failed", err);
           errorShown = true;
-          needsResize = true; // rebuilds the canvas state for the next frame
+          needsResize = rebuild = true;
         }
       }
 
