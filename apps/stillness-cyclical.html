@@ -3299,6 +3299,149 @@
 
       const DUSK_HILLS = [[63, 49, 71], [40, 38, 56], [23, 24, 37]];
 
+      // Each lake owns its jumps. Only the aurora schedules them without a tap.
+      class KoiJumps {
+        constructor(scene) {
+          this.scene=scene;
+          this.jumps=[];
+        }
+
+        jump(x,y,depth,left=0,right=this.scene.w) {
+          const size=clamp(Math.min(this.scene.w,this.scene.h)*.039,18,34)*lerp(.55,1.12,clamp(depth,0,1));
+          const distance=size*(3.1+Math.random()*1.3);
+          const dir=x-distance<left+size ? 1 : x+distance>right-size ? -1 : Math.random()<.5 ? -1 : 1;
+          const dx=dir*Math.min(distance,dir>0 ? right-x : x-left);
+          // Give each jump its own pose without moving the koi in the pond.
+          const school=world.scenes[0].koi;
+          const koi={...school[Math.floor(Math.random()*school.length)],len:size};
+          this.jumps.push({x,y,dx,size,koi,rise:size*(1.3+Math.random()*.65),age:0,duration:.72+Math.random()*.24});
+          if (this.jumps.length>8) this.jumps.shift();
+          this.scene.waterRipple(x,y);
+        }
+
+        update(dt) {
+          for (let i=this.jumps.length-1;i>=0;i--) {
+            const j=this.jumps[i];
+            const before=j.age;
+            j.age+=dt;
+            j.koi.phase+=dt*TAU*2;
+            if (before<j.duration && j.age>=j.duration) {
+              this.scene.waterRipple(j.x+j.dx,j.y);
+            }
+            if (j.age>j.duration+.38) this.jumps.splice(i,1);
+          }
+        }
+
+        render(c) {
+          for (const j of this.jumps) this.drawJump(c,j);
+        }
+
+        // A lateral view of the pond koi, with the back above the belly in either direction.
+        drawProfile(c,k,dir,reflected) {
+          c.save();
+          c.translate(k.x,k.y);
+          c.scale(dir,1);
+          c.rotate(k.angle);
+          const scale=k.len/100;
+          c.scale(scale,reflected ? -scale : scale);
+          const flick=Math.sin(k.phase);
+
+          // The forked tail flexes at its narrow base.
+          c.save();
+          c.translate(-30,0);
+          c.rotate(.23*flick);
+          c.scale(.88+.12*Math.cos(k.phase*2),1);
+          c.fillStyle=k.fin;
+          c.fill(new Path2D("M4 -4 Q-4 -5 -25 -19 Q-23 -8 -15 0 Q-22 8 -24 17 Q-6 6 4 4 Z"));
+          c.restore();
+
+          c.fillStyle=k.dorsal;
+          c.fill(new Path2D("M-23 -7 Q-13 -16 -7 -25 Q1 -25 10 -13 Z"));
+          c.fillStyle=k.fin;
+          c.fill(new Path2D("M-12 9 L-22 18 Q-12 18 -5 11 Z M4 12 L-5 23 Q6 21 11 13 Z"));
+
+          c.save();
+          const body=new Path2D("M-33 -4 C-17 -5 -12 -18 10 -17 Q32 -17 47 -2 Q50 1 46 4 Q35 15 13 15 C-7 15 -14 5 -33 4 Z");
+          c.fillStyle=k.body;
+          c.fill(body);
+          c.clip(body);
+          c.fillStyle=k.markings[0];
+          c.fill(new Path2D("M0 -19 Q-3 -5 6 -4 C15 -5 12 6 21 1 Q26 -3 23 -18 Z M29 -17 Q25 -4 35 -6 L43 -9 Z"));
+          c.fillStyle=k.markings[1];
+          c.fill(new Path2D("M-27 -12 Q-23 4 -14 2 Q-4 8 -5 -16 Z"));
+          if (k.accent) {
+            c.fillStyle=k.accent;
+            c.fill(new Path2D("M-9 -15 Q-10 -2 -1 1 Q8 2 4 -20 Z M18 14 Q18 2 28 7 L31 13 Z"));
+          }
+          const sheen=c.createLinearGradient(0,-17,0,15);
+          sheen.addColorStop(0,"#172a4266");
+          sheen.addColorStop(.48,"#ffffff00");
+          sheen.addColorStop(.82,"#fff9dc88");
+          sheen.addColorStop(1,"#39405044");
+          c.fillStyle=sheen;
+          c.fill(body);
+          c.lineWidth=1.6;
+          c.strokeStyle="rgba(70,43,35,.48)";
+          c.stroke(new Path2D("M27 -7 Q21 6 32 10 M41 2 L48 1"));
+          c.restore();
+
+          // One visible pectoral fin and eye.
+          c.save();
+          c.translate(25,4);
+          c.rotate(.12*flick);
+          c.fillStyle=k.fin;
+          c.strokeStyle="rgba(92,55,34,.5)";
+          c.lineWidth=1.3;
+          const fin=new Path2D("M0 0 Q-10 1 -19 13 Q-3 15 0 0");
+          c.fill(fin);
+          c.stroke(fin);
+          c.restore();
+          c.fillStyle="#fff6d8";
+          c.beginPath(); c.arc(35,-2.5,4.4,0,TAU); c.fill();
+          c.fillStyle="#172330";
+          c.beginPath(); c.arc(35.6,-2.5,3.2,0,TAU); c.fill();
+          c.restore();
+        }
+
+        drawJump(c,j) {
+          const {x,y,dx,size,rise,age,duration}=j;
+          const t=age/duration;
+          c.save();
+          // Clip at the local waterline so the nose emerges first and the tail disappears last.
+          c.beginPath();
+          // Near the top of the rain view, arc toward the viewer instead.
+          const reflected=y<rise+size*.5;
+          if (reflected) {
+            c.translate(0,2*y);
+            c.scale(1,-1);
+          }
+          c.rect(0,-this.scene.h,this.scene.w,y+this.scene.h);
+          c.clip();
+          if (t<1.12) {
+            const koi=j.koi;
+            koi.x=x+dx*t;
+            koi.y=y-4*rise*t*(1-t);
+            koi.angle=Math.atan2(4*rise*(2*t-1),Math.abs(dx));
+            this.drawProfile(c,koi,dx<0 ? -1 : 1,reflected);
+          }
+          // A few beads scatter from each surface crossing.
+          for (const landing of [false,true]) {
+            const u=(age-(landing ? duration : 0))/.38;
+            if (u<0 || u>=1) continue;
+            c.fillStyle="rgba(174,235,223,.68)";
+            for (let i=-2;i<=2;i++) {
+              const px=x+(landing ? dx : 0)+size*u*(i*.46-.15);
+              const py=y-size*u*(1-u)*(2.3-.35*Math.abs(i));
+              c.beginPath();
+              c.arc(px,py,size*.055*(1-u),0,TAU);
+              c.fill();
+            }
+          }
+          c.restore();
+        }
+
+      }
+
       /* -------------------------------------------------------------------------- */
       /*  Scene IV · Silk Aurora (Polar Ribbons, Fjord Reflection & Leaning Tree)   */
       /* -------------------------------------------------------------------------- */
@@ -3315,6 +3458,8 @@
           this.water = new Ripples();
           this.meteors = [];
           this.shootTimer = 8.5;
+          this.fish = new KoiJumps(this);
+          this.jumpTimer = 5 + Math.random()*6;
           // Aurora is painted one column per pixel on a small canvas and scaled up smoothly:
           // silk without the vertical seams that overlapping strips leave
           this.silk = document.createElement("canvas");
@@ -3373,7 +3518,7 @@
           }
         }
 
-        // Sky: a shooting star starts where you touch. Water: ripples.
+        // A sky tap starts a meteor. Open water always ripples and may startle a fish.
         interact(x, y) {
           const cam = world.look(3, this.w).cam;
           const horizonY = this.h * (HZ + cam);
@@ -3381,8 +3526,40 @@
             this.launch(x, Math.min(y, this.h * 0.56), true);
             return "star";
           }
-          this.water.addLake(x, y, this.w, this.h, cam);
+          const lakeY=y-cam*this.h;
+          if (x<world.shoreWidth(this.w) && lakeY<this.h*(HZ+.04)) {
+            ctx.save();
+            ctx.resetTransform();
+            const onBank=ctx.isPointInPath(world.leftBank(this.w,this.h),x,lakeY);
+            ctx.restore();
+            if (onBank) return;
+          }
+          if (Math.random()<.25) this.jump(x,lakeY);
+          else this.water.addLake(x,y,this.w,this.h,cam);
           return "water";
+        }
+
+        waterRipple(x,y) {
+          const cam=world.look(3,this.w).cam;
+          this.water.addLake(x,y+cam*this.h,this.w,this.h,cam);
+        }
+
+        jump(x,y) {
+          const cam=world.look(3,this.w).cam;
+          const depth=(y/this.h-HZ)/(1-HZ-cam);
+          const left=y<this.h*(HZ+.036) ? world.shoreWidth(this.w) : 0;
+          this.fish.jump(x,y,depth,left);
+        }
+
+        updateJumps(dt) {
+          this.fish.update(dt);
+          if (tr) return;
+          this.jumpTimer-=dt;
+          if (this.jumpTimer<=0) {
+            const lake=1-HZ-world.look(3,this.w).cam;
+            this.jump(this.w*(.34+.5*Math.random()),this.h*(HZ+lake*(.34+.46*Math.random())));
+            this.jumpTimer=12+Math.random()*14;
+          }
         }
 
         launch(x, y, touched) {
@@ -3405,6 +3582,7 @@
         update(dt) {
           this.time += dt;
           this.water.update(dt);
+          this.updateJumps(dt);
           for (const s of this.meteors) s.t += dt;
           this.meteors = this.meteors.filter((s) => s.t < s.dur + 1.1);
           // Leave the sky clear until the dusk transition has finished.
@@ -3597,8 +3775,9 @@
           ctx.clip();
           rememberView("auroraLake",ctx);
           this.water.render(ctx, "158, 232, 218");
-
           ctx.restore();
+          // A jump can rise above the horizon, in front of the distant hills.
+          this.fish.render(ctx);
         }
 
       }
@@ -4405,6 +4584,7 @@
           this.landTimer = 1.2;
           this.bokeh = [];
           this.water = new Ripples();
+          this.fish = new KoiJumps(this);
           this.tree = this.growTree();
           this.sprayHits = [];
           this.puffSizes = [1.52,1.31,1.16];
@@ -5179,6 +5359,10 @@
             this.addLander(origin);
             this.landTimer = Math.max(this.landTimer, 3);
           }
+          this.detachPair(origin,close);
+        }
+
+        detachPair(origin,close=false) {
           const phase = Math.random()*TAU;
           for (const side of [-1,1]) {
             const depth = side<0 ? .72 : .94;
@@ -5192,20 +5376,37 @@
           }
         }
 
+        openSky(x,y) {
+          return y<skylineY(x,this.w,this.h,this.exitDistance(this.w)) && !this.blossomAt(x,y);
+        }
+
         stirBreeze() {
-          this.gustPush = Math.min(2.4, this.gustPush + 1.3);
+          this.gustPush = Math.max(this.gustPush,Math.min(2.4, this.gustPush + 1.3));
           return "breeze";
         }
 
+        waterRipple(x,y) {
+          const s = lerp(0.6, 1.25, (y / this.h - HZ) / (1 - HZ));
+          this.water.add({ x, y, reach: 78 * s, alpha: 0.95, dur: 3.4, rings: 3, flat: 0.32, width: 1.7 * s });
+        }
+
         interact(x, y) {
+          if (sinkPetal(this.landers,x,y,this.time)) {
+            this.waterRipple(x,y);
+            return "water";
+          }
           const origin = this.blossomAt(x,y);
           if (origin) {
             this.releasePetals(origin);
             return "breeze";
           }
-          if (y > this.h * (HZ + 0.005)) {
-            const s = lerp(0.6, 1.25, (y / this.h - HZ) / (1 - HZ));
-            this.water.add({ x, y, reach: 78 * s, alpha: 0.95, dur: 3.4, rings: 3, flat: 0.32, width: 1.7 * s });
+          if (y > this.h * HZ) {
+            const bank=this.meadow;
+            if (x>=bank.left && y<=Meadow.heightAt(bank.front,x)) return this.stirBreeze();
+            if (Math.random()<.25) {
+              const right=y<this.h*(HZ+.055) && x<bank.left ? bank.left : this.w;
+              this.fish.jump(x,y,(y/this.h-HZ)/(1-HZ),0,right);
+            } else this.waterRipple(x,y);
             return "water";
           }
           return this.stirBreeze();
@@ -5214,8 +5415,18 @@
         update(dt, sound = null) {
           this.time += dt;
           this.water.update(dt);
-          this.gustPush = Math.max(0, this.gustPush - dt * 0.8);
+          this.fish.update(dt);
+          const hold=stroke?.wind;
+          this.gustPush = hold ? Math.min(3.2,this.gustPush+dt*.48) : Math.max(0,this.gustPush-dt*.8);
           this.gust += (this.gustPush - this.gust) * (1 - Math.exp(-dt / 0.45));
+          if (hold) {
+            // Accumulate pairs per second so a stronger wind sheds more petals at any frame rate.
+            hold.pairs+=dt*6*(this.gust/3.2)**2;
+            while (hold.pairs>=1) {
+              hold.pairs--;
+              this.detachPair(this.crownPoint());
+            }
+          }
           this.chime.update(dt, (lag) => this.wind(lag));
           this.meadow.update(dt);
           const breeze = 1 + this.gust * 1.3 + 0.25 * Math.sin(this.time * 0.62);
@@ -5375,12 +5586,14 @@
             if (floating) {
               const f = l.t - l.dur;
               const x = l.tx - f * 2.6;
-              const y = l.ty + Math.sin(f * 1.3 + l.phase) * 0.8;
-              const a = alpha * (1 - smoothstep(l.stay - 3.5, l.stay, f));
+              const depth=sinkDepth(l,this.time);
+              const y = l.ty + Math.sin(f * 1.3 + l.phase) * 0.8 + depth*l.size*2;
+              const a = alpha * (1 - smoothstep(l.stay - 3.5, l.stay, f)) * (1-depth);
+              l.surface=a>.1 ? {x,y,size:l.size} : null;
               this.drawPetal(ctx, x + 1, y + l.size * 0.32, 0.1, l.size, 0.30, "rgb(70, 110, 112)", 0.22 * a);
               ctx.save();
               ctx.translate(x, y);
-              ctx.scale(1, 0.46);
+              ctx.scale(1, 0.46*(1-.42*depth));
               this.drawPetal(ctx, 0, 0, l.rot + f * 0.05, l.size, 0.9, "rgb(250, 208, 216)", 0.96 * a);
               ctx.restore();
               continue;
@@ -5513,6 +5726,10 @@
           if (sunlit) this.sunPath(ctx, w, h, this.morningSun(w,h).x, hy, 1);
           rememberView("canopyLake",ctx);
           this.water.render(ctx, "255, 255, 250");
+          ctx.restore();
+          ctx.save();
+          ctx.translate(dx,0);
+          this.fish.render(ctx);
           ctx.restore();
         }
 
@@ -6151,6 +6368,7 @@
           this.time = 0;
           this.far = 0.50; // size of things at the top edge relative to the bottom edge
           this.water = new Ripples(90);
+          this.fish = new KoiJumps(this);
           this.drops = [];
           this.splashes = [];
           this.streaks = [];
@@ -6188,6 +6406,7 @@
 
         // The lake is still when the first drops arrive from the shore.
         startShower() {
+          this.fish.jumps.length=0;
           this.water.list.length = 0;
           this.splashes.length = 0;
           this.drops.length = 0;
@@ -6225,16 +6444,26 @@
           }
         }
 
-        interact(x, y) {
+        waterRipple(x,y) {
           const s = this.scaleAt(y);
           this.water.add({ x, y, reach: 128 * s, alpha: 0.62, dur: 3.4, rings: 4, flat: 0.42, width: 1.8 * s });
-          if (!sinkPetal(this.petals,x,y,this.time)) this.splashes.push({ x, y, t: 0, s: s * 1.9 });
+        }
+
+        interact(x, y) {
+          if (sinkPetal(this.petals,x,y,this.time)) this.waterRipple(x,y);
+          else if (Math.random()<.25) this.fish.jump(x,y,y/this.h);
+          else {
+            this.waterRipple(x,y);
+            this.splashes.push({ x, y, t: 0, s: this.scaleAt(y) * 1.9 });
+          }
           return "water";
         }
 
         update(dt, sound = null) {
           this.time += dt;
           this.water.update(dt);
+
+          this.fish.update(dt);
 
           // Rain swells and eases over roughly half a minute
           const swell = 0.82 + 0.30 * Math.sin(this.time * 0.21) + 0.12 * Math.sin(this.time * 0.53 + 1);
@@ -6362,6 +6591,7 @@
         drawDrops(ctx, w, h) {
           rememberView(5,ctx);
           this.water.render(ctx, "230, 243, 241");
+          this.fish.render(ctx);
 
           for (const p of this.petals) {
             const q = this.petalPos(p);
@@ -6561,6 +6791,18 @@
 
         lampSize(w, h) { return clamp(Math.min(w, h) * 0.085, 30, 62); }
 
+        leftBank(w,h) {
+          const hy=h*HZ, bw=this.shoreWidth(w);
+          const path=new Path2D();
+          path.moveTo(-w * 0.3, hy - h * 0.036);
+          path.lineTo(0, hy - h * 0.034);
+          path.bezierCurveTo(bw * 0.40, hy - h * 0.030, bw * 0.72, hy - h * 0.004, bw, hy + h * 0.006);
+          path.bezierCurveTo(bw * 0.70, hy + h * 0.020, bw * 0.30, hy + h * 0.034, 0, hy + h * 0.036);
+          path.lineTo(-w * 0.3, hy + h * 0.040);
+          path.closePath();
+          return path;
+        }
+
         drawLeftShore(ctx, w, h, look) {
           const hy = h * HZ;
           const bw = this.shoreWidth(w);
@@ -6578,14 +6820,7 @@
           g.addColorStop(0, "#aebf96");
           g.addColorStop(1, "#78927a");
           ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.moveTo(-w * 0.3, hy - h * 0.036);
-          ctx.lineTo(0, hy - h * 0.034);
-          ctx.bezierCurveTo(bw * 0.40, hy - h * 0.030, bw * 0.72, hy - h * 0.004, bw, hy + h * 0.006);
-          ctx.bezierCurveTo(bw * 0.70, hy + h * 0.020, bw * 0.30, hy + h * 0.034, 0, hy + h * 0.036);
-          ctx.lineTo(-w * 0.3, hy + h * 0.040);
-          ctx.closePath();
-          ctx.fill();
+          ctx.fill(this.leftBank(w,h));
 
           ctx.translate(bw * 0.60, hy + h * 0.002);
           this.drawLamp(ctx, this.lampSize(w, h));
@@ -7957,11 +8192,13 @@
         }
         const kind=scenes[idx].interact(point.x,point.y);
         if (kind) audio.playTap(x/width,kind,busMap[idx]);
+        return !tr && idx===4 && kind==="breeze" && scenes[4].openSky(x,y);
       }
 
       let stroke=null;
       canvas.addEventListener("pointermove", e => {
         if (!stroke || stroke.id!==e.pointerId) return;
+        if (stroke.wind && !scenes[4].openSky(e.clientX,e.clientY)) stroke.wind=null;
         const dx=e.clientX-stroke.x;
         const steps=Math.min(12,Math.ceil(Math.abs(dx)/8)||1);
         for (let i=1;i<=steps;i++) {
@@ -7973,6 +8210,7 @@
       for (const n of ["pointerup","pointercancel","pointerleave"]) {
         canvas.addEventListener(n,e=>{ if (stroke?.id===e.pointerId) stroke=null; });
       }
+      window.addEventListener("blur",()=>{ stroke=null; });
       canvas.addEventListener("pointerdown",e=>{
         if (e.button>0) return;
         // The former menu location restores the controls without disturbing the scene.
@@ -7981,8 +8219,8 @@
           toggleMinimal();
           return;
         }
-        touchPicture(e.clientX,e.clientY);
-        stroke={x:e.clientX,y:e.clientY,id:e.pointerId};
+        const sky=touchPicture(e.clientX,e.clientY);
+        stroke={x:e.clientX,y:e.clientY,id:e.pointerId,wind:sky ? {pairs:0} : null};
         scenes[6].last=-1;
         collapseControls();
       });
@@ -8030,6 +8268,7 @@
 
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
+          stroke=null;
           audio.syncChime(0, []);
           scenes[4].chime.events.length = 0;
           return;
@@ -8109,7 +8348,7 @@
           tr.t = clamp(tr.t + (tr.vel * dt) / tr.dur, 0, 1);
           if (tr.t >= 1 || (tr.t <= 0 && tr.dir < 0)) endTransition();
         } else {
-          if (autoPlay) {
+          if (autoPlay && !stroke?.wind) {
             holdElapsed += dt;
             if (holdElapsed >= HOLD_DURATION) goToScene(stepFrom(activeIdx, 1));
           }
