@@ -6793,11 +6793,12 @@
       /*  Scene VII · Evening Flock                                                 */
       /*  High above the tree, the birds gather before the night.    No shape is    */
       /*  prescribed: every bird only keeps its distance from its neighbours, flies */
-      /*  the way they fly and stays near them. The flock as a whole follows a slow,*/
-      /*  winding course. On it the flock stretches, narrows, swells and folds.     */
+      /*  the way they fly and stays near them. As in real flocks of starlings the  */
+      /*  body is a thin sheet that bends and twists on its winding way: seen from  */
+      /*  the front a wide veil, seen from the side a dark cord.                    */
       /*  Positions are in units of the screen height, with the origin in its middle */
       /* -------------------------------------------------------------------------- */
-      const FLOCK = { horizon: .905, near: .075, speed: .20, tempo: .66 };
+      const FLOCK = { horizon: .905, near: .055, speed: .20, tempo: .66 };
 
       class EveningFlockScene {
         constructor() {
@@ -6808,6 +6809,10 @@
           this.time = 0;
           this.count = 0;
           this.scares = [];
+          this.trail = [];      // where the head of the flock was during the last seconds
+          this.lure = null;     // a place in the sky that was touched
+          this.off = [0,0];     // how far the lure has drawn the flock from its own course
+          this.offVel = [0,0];
           this.turnOf = 0;
           this.cells = new Map();
         }
@@ -6831,7 +6836,10 @@
           this.beat = Float32Array.from({length:count}, () => Math.random()*TAU);
           this.pace = Float32Array.from({length:count}, () => 11+Math.random()*5);
           this.place = Float32Array.from({length:count}, Math.random); // from the head of the flock to its tail
-          this.reach = Float32Array.from({length:count}, () => .55+.75*Math.random());
+          // Each bird's place across the sheet, denser toward one edge, and its small distance from it
+          this.across = Float32Array.from({length:count}, () => { const u = Math.random()*2-1; return u*(.72+.28*Math.abs(u))+.12*(1-u*u); });
+          this.aside = Float32Array.from({length:count}, () => (Math.random()+Math.random()+Math.random()-1.5)/1.5);
+          this.slack = Float32Array.from({length:count}, () => .008+.030*Math.random()**2.5);
           for (let i=0;i<count;i++) {
             const a = Math.random()*TAU, r = Math.sqrt(Math.random());
             this.p.set([Math.cos(a)*r*.30*this.wide/.5, -.06+Math.sin(a)*r*.13, (Math.random()-.5)*.2],3*i);
@@ -6847,17 +6855,51 @@
           for (let i=0;i<240;i++) this.fly(1/30);
         }
 
-        // A point of the course at time t. The head flies ahead, the tail passes the same place later
+        // The flock's own winding course
         course(t) {
           return [
             this.wide*(.78*Math.sin(t*.29)+.26*Math.sin(t*.67+1.1)),
             -.080+this.tall*(.66*Math.sin(t*.43+.6)+.30*Math.sin(t*.81+2.4)),
-            .13*Math.sin(t*.37+1.9)+.05*Math.sin(t*.9),
+            .10*Math.sin(t*.37+1.9)+.04*Math.sin(t*.9),
           ];
+        }
+
+        // The head flies ahead, along its course or toward a touched place. Everything behind follows its trail.
+        lead(dt) {
+          const t = this.time, own = this.course(t), L = this.lure;
+          let want = [0,0];
+          if (L) {
+            L.t += dt;
+            const k = .85*(1-smoothstep(3.2,7.5,L.t));
+            want = [(L.x-own[0])*k, (L.y-own[1])*k];
+            if (L.t > 7.5) this.lure = null;
+          }
+          for (let k=0;k<2;k++) {
+            this.offVel[k] += dt*(3.4*(want[k]-this.off[k])-3.1*this.offVel[k]);
+            this.off[k] += dt*this.offVel[k];
+          }
+          this.trail.push([t, own[0]+this.off[0], own[1]+this.off[1], own[2]]);
+          while (this.trail.length > 2 && this.trail[1][0] < t-9) this.trail.shift();
+        }
+
+        // The place of the head at an earlier time
+        past(at, out) {
+          const T = this.trail;
+          if (at <= T[0][0]) {
+            const c = this.course(at);
+            out[0] = c[0]+T[0][1]-this.course(T[0][0])[0]; out[1] = c[1]+T[0][2]-this.course(T[0][0])[1]; out[2] = c[2];
+            return out;
+          }
+          let lo = 0, hi = T.length-1;
+          while (hi-lo > 1) { const m = (lo+hi)>>1; if (T[m][0] <= at) lo = m; else hi = m; }
+          const k = clamp((at-T[lo][0])/(T[hi][0]-T[lo][0] || 1),0,1);
+          for (let j=0;j<3;j++) out[j] = lerp(T[lo][j+1],T[hi][j+1],k);
+          return out;
         }
 
         fly(dt) {
           this.time += dt;
+          this.lead(dt);
           const {p, v, a, count, cells} = this, R = FLOCK.near, t = this.time;
           // Neighbours are looked up in a grid; every bird decides anew in every second step
           cells.clear();
@@ -6868,17 +6910,27 @@
             const cell = cells.get(k);
             if (cell) cell.push(i); else cells.set(k,[i]);
           }
-          // Sample the course once for the whole flock: place, direction and width from head to tail
-          const N = 24, line = this.line ||= Array.from({length:N+1}, () => new Float32Array(7));
-          const length = 3.5+2.1*Math.sin(t*.19+.5)+.8*Math.sin(t*.41); // seconds between head and tail
+          // The sheet from head to tail: place, velocity, the direction it is wide in, the direction it
+          // is thin in, its width, thickness and curl
+          const N = 32, line = this.line ||= Array.from({length:N+1}, () => new Float32Array(15));
+          const length = 3.9+1.9*Math.sin(t*.17+.5)+.7*Math.sin(t*.39); // seconds between head and tail
+          const roll = t*.23+.9*Math.sin(t*.31), twist = 2.3*Math.sin(t*.16+1)+1.1*Math.sin(t*.27);
+          const A3 = [0,0,0], B3 = [0,0,0];
           line.forEach((l,j) => {
-            const s = j/N, at = t-s*length, here = this.course(at), next = this.course(at+.1);
-            const swell = .5+.5*Math.sin(s*7.4-t*.55), lobe = .5+.5*Math.sin(s*3.1+t*.23+1);
-            l.set(here);
-            for (let k=0;k<3;k++) l[3+k] = (next[k]-here[k])/.1;
-            l[6] = (.036+.125*swell*lobe+.055*lobe)*(1-.55*smoothstep(.70,1,s))*(1.28-.085*length);
+            const s = j/N, at = t-.12-s*length;
+            this.past(at,A3); this.past(at+.12,B3);
+            const vx = (B3[0]-A3[0])/.12, vy = (B3[1]-A3[1])/.12, vz = (B3[2]-A3[2])/.12;
+            const n = Math.hypot(vx,vy)+1e-4, ax = -vy/n, ay = vx/n;
+            // Turn the sheet about the direction of flight, a little further at every step
+            const phi = roll+twist*s, c = Math.cos(phi), q = Math.sin(phi);
+            const bulb = Math.exp(-(((s-.30-.12*Math.sin(t*.21))/.17)**2)), second = Math.exp(-(((s-.74-.10*Math.sin(t*.26+2))/.15)**2));
+            const wide = .028+(.105+.045*Math.sin(t*.33))*bulb+(.075+.055*Math.sin(t*.24+1.4))*second;
+            l.set([A3[0],A3[1],A3[2], vx,vy,vz, ax*c,ay*c,q*.75, -ax*q,-ay*q,c*.75,
+              wide*Math.min(1,Math.sin(Math.PI*clamp(s*.97+.02,0,1))*2.2+.12), .013+.10*wide,
+              (.55+.45*Math.sin(t*.29+s*2))*Math.sin(t*.19+s*3.5)]);
           });
-          const twist = .55*Math.sin(t*.21);
+          // Now and then a part of the flock leaves in a wide arc and comes back
+          const split = .20*smoothstep(.45,.95,Math.sin(t*.115+.8)), away = t*.13;
           this.turnOf ^= 1;
           for (let i=this.turnOf;i<count;i+=2) {
             const q = 3*i, x = p[q], y = p[q+1], z = p[q+2];
@@ -6898,29 +6950,33 @@
                 n++;
                 mx += dx; my += dy; mz += dz;
                 vx += v[k]; vy += v[k+1]; vz += v[k+2];
-                const room = .030;
+                const room = .022;
                 if (d2 < room*room) { const f = 1/(d2+1e-5)*room; sx -= dx*f; sy -= dy*f; sz -= dz*f; }
                 if (n >= 16) break search;
               }
             }
             let gx=0, gy=0, gz=0;
             if (n) {
-              gx = 1.5*(vx/n-v[q])+.9*mx/n+.050*sx;
-              gy = 1.5*(vy/n-v[q+1])+.9*my/n+.050*sy;
-              gz = 1.5*(vz/n-v[q+2])+.9*mz/n+.050*sz;
+              gx = 1.2*(vx/n-v[q])+.7*mx/n+.030*sx;
+              gy = 1.2*(vy/n-v[q+1])+.7*my/n+.030*sy;
+              gz = 1.2*(vz/n-v[q+2])+.7*mz/n+.030*sz;
             }
-            // Every bird keeps roughly to one stretch of the course and drifts along it over time.
-            // Inside the flock it is free; only outside its width it is drawn back.
-            const slip = Math.abs(((this.place[i]+t*.011*(i%2 ? 1 : -1)+100)%1)*2-1)*N;
+            // Every bird keeps roughly to one place on the sheet and drifts along it over time. Close to
+            // that place it is free. Waves of density run from the head to the tail.
+            const r = Math.abs(((this.place[i]+t*.009*(i%2 ? 1 : -1)+100)%1)*2-1);
+            const s = Math.acos(1-2*r)/Math.PI; // fewer birds toward both ends, so they thin out
+            const slip = clamp(s+.028*Math.sin(s*19-t*2.1),0,1)*N;
             const j = Math.min(N-1,Math.floor(slip)), k = slip-j, A = line[j], B = line[j+1];
-            const dx = lerp(A[0],B[0],k)-x, dy = lerp(A[1],B[1],k)-y, dz = lerp(A[2],B[2],k)-z;
-            const tx = lerp(A[3],B[3],k), ty = lerp(A[4],B[4],k), tz = lerp(A[5],B[5],k);
-            const width = lerp(A[6],B[6],k)*this.reach[i];
-            const d = Math.hypot(dx,dy,dz)+1e-4, f = Math.min(1.5,7*Math.max(0,d-width))/d;
-            gx += f*dx+1.1*(tx-v[q]); gy += f*dy+1.1*(ty-v[q+1]); gz += f*dz+1.1*(tz-v[q+2]);
-            // A slow roll about the direction of flight twists wide parts into bands
-            const pace = Math.hypot(tx,ty,tz)+.03, roll = twist*Math.min(1,d/.05)/(pace*d)*.55;
-            gx += roll*(ty*dz-tz*dy); gy += roll*(tz*dx-tx*dz); gz += roll*(tx*dy-ty*dx);
+            const L = m => A[m]+(B[m]-A[m])*k;
+            const u = this.across[i], W = L(12), out = u*W, off = this.aside[i]*L(13)+L(14)*W*(u*u-.33);
+            let tx = L(0)+out*L(6)+off*L(9), ty = L(1)+out*L(7)+off*L(10), tz = L(2)+out*L(8)+off*L(11);
+            if (i%7 < 2) {
+              const g = split*smoothstep(.15,.6,s);
+              tx += g*Math.cos(away)*Math.min(1,this.wide*2.2); ty += g*Math.sin(away)*.7; tz += g*.3;
+            }
+            const dx = tx-x, dy = ty-y, dz = tz-z, d = Math.hypot(dx,dy,dz)+1e-4;
+            const f = Math.min(1.7,9*Math.max(0,d-this.slack[i]))/d;
+            gx += f*dx+1.5*(L(3)-v[q]); gy += f*dy+1.5*(L(4)-v[q+1]); gz += f*dz+1.5*(L(5)-v[q+2]);
             // Stay in the picture
             const side = this.w/this.h*.5-.05;
             gx -= 3*Math.max(0,Math.abs(x)-side)*Math.sign(x);
@@ -6928,10 +6984,10 @@
             gz -= 3*z*Math.max(0,Math.abs(z)-.20);
             for (const s of this.scares) {
               const dx = x-s.x, dy = y-s.y, d = Math.hypot(dx,dy)+.01;
-              const f = 5*s.power*Math.exp(-((d/.075)**2))*Math.exp(-s.t*2.6);
+              const f = 1.15*s.power*Math.exp(-((d/.07)**2))*Math.exp(-s.t*3.4);
               gx += f*dx/d; gy += f*dy/d; gz += f*.5*Math.sin(i);
             }
-            const g = Math.hypot(gx,gy,gz), most = this.scares.length ? 3.4 : 1.9;
+            const g = Math.hypot(gx,gy,gz), most = this.scares.length ? 2.6 : 2.2;
             const cut = g>most ? most/g : 1;
             a[q] = gx*cut; a[q+1] = gy*cut; a[q+2] = gz*cut;
           }
@@ -6939,7 +6995,7 @@
             const q = 3*i;
             v[q] += a[q]*dt; v[q+1] += a[q+1]*dt; v[q+2] += a[q+2]*dt;
             const s = Math.hypot(v[q],v[q+1],v[q+2])+1e-6;
-            const want = clamp(s, FLOCK.speed*.45, FLOCK.speed*1.8), f = lerp(1, want/s, Math.min(1,dt*9));
+            const want = clamp(s, FLOCK.speed*.45, FLOCK.speed*2.3), f = lerp(1, want/s, Math.min(1,dt*9));
             v[q] *= f; v[q+1] *= f*(1-dt*.15); v[q+2] *= f;
             p[q] += v[q]*dt; p[q+1] += v[q+1]*dt; p[q+2] += v[q+2]*dt;
             // Birds lean into their turns
@@ -6955,7 +7011,27 @@
           this.prepare();
           this.fly(dt*FLOCK.tempo*(calmMotion.matches ? .5 : 1));
           const hold = stroke?.sky;
-          if (hold) this.scare(hold.x, hold.y, 2.2*dt);
+          if (hold) {
+            if (this.calling) this.call(hold.x, hold.y);
+            else this.scare(hold.x, hold.y, 2.2*dt);
+          }
+        }
+
+        // How many birds are close to this place on the screen?
+        birdsAt(x, y) {
+          const {p, w, h} = this;
+          let n = 0;
+          for (let i=0;i<this.count;i+=2) {
+            const depth = 1/(1.05+p[3*i+2]*1.5);
+            if (Math.hypot(w*.5+p[3*i]*h*depth-x, h*(.5+p[3*i+1]*depth)-y) < h*.035) n += 2;
+          }
+          return n;
+        }
+
+        // A touch in the open sky: the flock turns roughly that way
+        call(x, y) {
+          const side = Math.max(.05,this.w/this.h*.5-.12);
+          this.lure = {x:clamp((x-this.w*.5)/this.h,-side,side), y:clamp(y/this.h-.5,-.34,.17), t:0};
         }
 
         // The flock parts before a touch and closes again behind it
@@ -6963,8 +7039,14 @@
           this.scares.push({x:(x-this.w*.5)/this.h, y:y/this.h-.5, t:0, power});
           if (this.scares.length > 24) this.scares.shift();
         }
-        interact(x, y) { this.scare(x,y,1); return "birds"; }
+        interact(x, y) {
+          this.calling = this.birdsAt(x,y) < 10;
+          if (this.calling) this.call(x,y);
+          else this.scare(x,y,1);
+          return "birds";
+        }
         drag(x0, y0, x1, y1) {
+          if (this.calling) return;
           const d = Math.hypot(x1-x0,y1-y0)/this.h;
           if (d > .004) this.scare(x1,y1,Math.min(.5,d*7));
         }
@@ -7102,7 +7184,7 @@
       /*  Ground coordinates: the camera stands one unit above the grass. A point   */
       /*  x to the side and z away from it appears at (w/2 + F*x/z, horizon + F/z). */
       /* -------------------------------------------------------------------------- */
-      const MEADOW = { horizon: .155, crest: .050, edge: 1.12, air: .40, near: .52, wind: .56, length: .185 };
+      const MEADOW = { horizon: .155, crest: .050, edge: 1.12, air: .40, shy: .46, near: .52, wind: .56, length: .185 };
 
       // The near edge of the grass, as a share of the height: it runs down to the right exactly like
       // the waterline of the shore below (FireflyShoreScene.bank), with a few small bays of its own
@@ -7396,8 +7478,8 @@
           this.motes = [];
           this.loose = [];    // pollen shaken out of the grass by a touch
           this.grass = null;
-          this.flock = null;     // birds on their way to the sun
-          this.flockWait = 2.5;  // seconds until the next flock, counted while the meadow is in view
+          this.birds = [];       // on their way to the horizon
+          this.flockWait = 2.5;  // seconds until the next flock takes off, counted while the meadow is in view
         }
 
         // Smooth noise that repeats without a seam. Shader and petals read the same wind from it.
@@ -7605,6 +7687,11 @@
           this.press(x, this.rootY(y), 8);
           const s = this.scaleAt(y);
           for (let i=0;i<3;i++) this.shake(x, y, s);
+          // Now and then a touch in the far grass flushes a single bird. It crosses the mountains and fades there
+          if (y < this.h*MEADOW.shy && Math.random() < .1) {
+            const from = x/this.w;
+            this.takeOff(from, y/this.h, clamp(from+(Math.random()-.5)*.36,.08,.92), this.hy/this.h-.105-.02*Math.random(), .15, 0, 0, .62);
+          }
           return "grass";
         }
 
@@ -7681,7 +7768,7 @@
           const hold = stroke?.grass;
           if (hold) this.press(hold.x, this.rootY(hold.y), 20*dt);
           this.relax(dt);
-          this.updateFlock(dt*calm);
+          this.updateBirds(dt*calm);
           const edge = .08*this.w;
           this.petals.forEach((p,i) => {
             this.carry(p,dt);
@@ -7697,48 +7784,67 @@
 
         /* ---- Birds: a few from the great flock ---- */
 
-        // They fly straight away from the camera toward the sun. In perspective every such path runs to
-        // one point, the sun, while size and speed on screen shrink with the distance.
-        updateFlock(dt) {
-          if (!this.flock) {
-            if (activeIdx === 8 && !tr) this.flockWait -= dt;
-            if (this.flockWait > 0) return;
-            // A loose, uneven wedge: side and height in wingspans, lag in distance behind the first bird
-            const wedge = [[-2.3,-.2,0],[-1.2,.8,.03],[-.6,-.9,.05],[.5,.3,.07],[1.5,1.3,.10],[1.9,-.5,.12],[3.2,.5,.15]];
-            this.flock = {far:1, birds:wedge.map(([side,rise,lag]) => ({
-              side:side+(Math.random()-.5)*.7, rise:rise+(Math.random()-.5)*.6, lag:lag+Math.random()*.03,
-              flap:Math.random()*TAU, pace:7.2+Math.random()*1.5, rest:Math.random()*TAU,
-            }))};
+        // A bird rises from the grass at (x, y) and flies away toward (tx, ty), all as shares of the
+        // picture. In perspective its size and its speed on the screen shrink with the distance.
+        takeOff(x, y, tx, ty, delay = 0, side = 0, rise = 0, haste = 1) {
+          this.birds.push({x, y, tx, ty, delay, side, rise, haste, t:0, d:1, up:false,
+            flap:Math.random()*TAU, pace:7.2+Math.random()*1.5, rest:Math.random()*TAU});
+          if (this.birds.length > 24) this.birds.shift();
+        }
+
+        // A small flock has been resting in the far grass, right of the sun. It leaves bird by bird.
+        startFlock() {
+          const sun = world.scenes[6].sunset(this.w,this.h,1);
+          const tx = sun.x/this.w, ty = this.hy/this.h-.074-sun.r/this.h*.55; // the part of the disc above the hills
+          const x = .66+.10*Math.random(), y = this.crestY/this.h+.075;
+          // Their places in the air, in wingspans: a loose, uneven wedge
+          for (const [side,rise] of [[-2.3,-.2],[-1.2,.8],[-.6,-.9],[.5,.3],[1.5,1.3],[1.9,-.5],[3.2,.5]]) {
+            this.takeOff(x+(side*.012+(Math.random()-.5)*.03), y+(Math.random()-.5)*.035, tx, ty,
+              Math.random()*1.5, side+(Math.random()-.5)*.7, rise+(Math.random()-.5)*.6);
           }
-          const f = this.flock;
-          f.far += dt*.30;
-          for (const b of f.birds) { b.flap += dt*b.pace; b.rest += dt*.75; }
-          if (f.far > 9.6) { this.flock = null; this.flockWait = 24+Math.random()*16; }
+        }
+
+        updateBirds(dt) {
+          if (activeIdx === 8 && !tr) this.flockWait -= dt;
+          if (this.flockWait <= 0) {
+            this.startFlock();
+            this.flockWait = 62+Math.random()*18;
+          }
+          for (const b of this.birds) {
+            b.t += dt;
+            const t = b.t-b.delay;
+            if (t <= 0) continue;
+            if (!b.up) {
+              b.up = true;
+              this.press(b.x*this.w, b.y*this.h, 1.6); // the grass stirs where it leaves
+            }
+            // It gathers speed during the first moments
+            b.d = 1+.25*b.haste*(t-1.5*(1-Math.exp(-t/1.5)));
+            b.flap += dt*b.pace*(1+.5*Math.exp(-t*.5));
+            b.rest += dt*.75;
+          }
+          this.birds = this.birds.filter(b => b.d < 9.5);
         }
 
         drawFlock(c, k) {
-          if (!this.flock) return;
-          const {w, h} = this;
-          const sun = world.scenes[6].sunset(w,h,1), last = 9.6;
-          const sunX = sun.x, sunY = this.hy-h*.074-sun.r*.55; // the part of the disc above the hills
-          const fromX = Math.max(1.12*w, w+h*.16), fromY = h*.31, span = h*.052;
+          if (!this.birds.length) return;
+          const {w, h} = this, last = 9.5;
           c.save();
-          c.lineCap = "round";
-          for (const b of this.flock.birds) {
-            const d = this.flock.far-b.lag;
-            if (d < .7) continue;
-            // The flock arrives at the sun while it still has a little size left
-            const way = (1/d-1/last)/(1-1/last), size = span*d**-.86;
-            const x = sunX+(fromX-sunX)*way+b.side*size;
-            const y = sunY+(fromY-sunY)*way-b.rise*size+Math.sin(b.rest*1.3)*size*.12;
-            const r = size*.5;
-            if (x > w+r*2) continue;
-            // A few strokes, then a short glide
-            const glide = smoothstep(.35,.85,Math.sin(b.rest));
+          for (const b of this.birds) {
+            const t = b.t-b.delay, d = b.d;
+            if (t <= 0) continue;
+            const way = (1/d-1/last)/(1-1/last);
+            // As large as a bird at that distance; near the end it keeps a little of its size
+            const size = clamp(this.scaleAt(b.y*h)*.24,h*.019,h*.036)*d**-.62;
+            const aloft = smoothstep(0,.35,d-1);
+            const x = lerp(b.tx,b.x,way)*w+b.side*size*aloft;
+            const y = lerp(b.ty,b.y,way)*h-b.rise*size*aloft-h*.040*aloft*way+Math.sin(b.rest*1.3)*size*.12;
+            // A few strokes, then a short glide, but not while it is still climbing
+            const glide = smoothstep(.35,.85,Math.sin(b.rest))*smoothstep(3,5,t);
             const lift = lerp(Math.sin(b.flap)*.62, .20, glide);
-            c.globalAlpha = k*.88*(1-smoothstep(8.2,9.4,d));
+            c.globalAlpha = k*.88*smoothstep(0,.5,t)*(1-smoothstep(6.2,9.2,d));
             c.fillStyle = `rgb(${mix3(BIRD,[98,48,70],smoothstep(1.5,8,d))})`;
-            drawBird(c,x,y,r,lift);
+            drawBird(c,x,y,size*.5*lerp(.55,1,smoothstep(0,.7,t)),lift);
           }
           c.restore();
         }
