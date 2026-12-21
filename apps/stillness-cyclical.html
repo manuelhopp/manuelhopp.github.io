@@ -60,7 +60,19 @@
       cursor: none;
     }
 
-    /* Subtle frosted-glass bottom dock — zero text overlays anywhere on canvas */
+    #credit {
+      position: fixed;
+      right: calc(env(safe-area-inset-right, 0px) + 12px);
+      bottom: calc(env(safe-area-inset-bottom, 0px) + 2px);
+      font-size: 10px;
+      line-height: 11px;
+      color: #fff;
+      opacity: .35;
+      pointer-events: none;
+    }
+    body.bright #credit { color: #47353b; }
+
+    /* Subtle frosted-glass bottom dock */
     #controls, #btnMenu {
       position: fixed;
       left: 50%;
@@ -314,9 +326,10 @@
   </style>
 </head>
 <body>
-  <!-- Full-viewport generative artwork canvas (no text overlays) -->
+  <!-- Full-viewport generative artwork canvas -->
   <canvas id="stage" role="img" aria-label="Stillness meditative generative animation"></canvas>
   <div id="paper" aria-hidden="true"></div>
+  <small id="credit">by MDSHopp</small>
 
     <button id="btnPrev" class="ctrl-btn scene-arrow" type="button" title="Previous scene (Left Arrow)" aria-label="Previous scene">
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
