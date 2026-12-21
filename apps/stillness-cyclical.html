@@ -265,7 +265,7 @@
     }
 
     /* Compact touch spacing on narrow mobile screens */
-    @media (max-width: 500px) {
+    @media (max-width: 550px) {
       #controls, #btnMenu {
         padding: 3px 4px;
         gap: 0;
@@ -274,14 +274,14 @@
       .ctrl-btn { width: clamp(30px, calc(25vw - 61px), 40px); }
       .ctrl-sep { margin: 0 2px; }
       #pips { gap: 0; padding: 0; }
-      .pip-btn { padding: 0 clamp(6px, calc(4.5vw - 8.55px), 9px); }
+      .pip-btn { padding: 0 clamp(6px, calc(5vw - 15.5px), 9px); }
       .pip-btn.is-active .pip-track { width: 24px; }
     }
 
     @media (max-width: 439px) {
-      #controls { flex-wrap: wrap; width: min(250px, 96vw); justify-content: center; }
+      #controls { flex-wrap: wrap; width: min(288px, 96vw); justify-content: center; }
       #pips { flex-basis: 100%; justify-content: center; }
-      .pip-btn { padding: 0 10px; }
+      .pip-btn { padding: 0 9px; }
       .ctrl-sep { display: none; }
       #controls .ctrl-btn { width: 44px; }
     }
@@ -819,7 +819,7 @@
           this.chimeBus = null;
           this.running = false;
           this.muted = true;
-          this.activeBusIndex = 0; // 0:Pond, 1:Lanterns, 2:Lotus, 3:Aurora, 4:Canopy, 5:Rain, 6:Shore
+          this.activeBusIndex = 0; // 0:Pond, 1:Lanterns, 2:Lotus, 3:Aurora, 4:Canopy, 5:Rain, 6:Shore, 7:Meadow
           this.buses = [];
           this.busGains = [];
           this.bowlGain = null;
@@ -833,7 +833,7 @@
           this.phrases = [[0,2,3,1],[3,4,2,1,0],[1,2,4,3],[0,2,3,5,4,2]];
           this.phrase = this.note = 0;
           this.connected = new Set();
-          this.levels = new Float64Array(7);
+          this.levels = new Float64Array(8);
           this.lastMix = -1;
           this.petalStep = 0;
           this.lowScale   = [130.81, 146.83, 164.81, 196.00, 220.00]; // C3–A3
@@ -1218,11 +1218,12 @@
             bedSrc.connect(bedFilter);
             bedFilter.connect(bedGain);
             bedGain.connect(masterVerb);
+            this.airBed = bedGain.gain;
             bedSrc.start();
 
-            // 2. Seven dedicated crossfading scene-specific texture buses
-            // Bus indices: 0 = Pond, 1 = Lanterns, 2 = Lotus, 3 = Aurora, 4 = Canopy, 5 = Rain, 6 = Shore
-            for (let i = 0; i < 7; i++) {
+            // 2. Eight dedicated crossfading scene-specific texture buses
+            // Bus indices: 0 = Pond, 1 = Lanterns, 2 = Lotus, 3 = Aurora, 4 = Canopy, 5 = Rain, 6 = Shore, 7 = Meadow
+            for (let i = 0; i < 8; i++) {
               const busGain = ctx.createGain();
               busGain.gain.value = i === this.activeBusIndex ? 1.0 : 0.0;
               // Quiet buses stay disconnected until their landscape appears.
@@ -1237,27 +1238,7 @@
             this.connected.clear();
             this.levels.fill(-1);
 
-            // Bus 0 · Still Pond: gentle lapping shoreline water noise
-            const pondNoise = ctx.createBufferSource();
-            pondNoise.buffer = this.pinkBuffer;
-            pondNoise.loop = true;
-            const pondBp = ctx.createBiquadFilter();
-            pondBp.type = "bandpass";
-            pondBp.frequency.value = 520;
-            pondBp.Q.value = 1.1;
-            const pondLfo = ctx.createOscillator();
-            pondLfo.frequency.value = 0.14;
-            const pondLfoGain = ctx.createGain();
-            pondLfoGain.gain.value = 140;
-            pondLfo.connect(pondLfoGain);
-            pondLfoGain.connect(pondBp.frequency);
-            const pondBedGain = ctx.createGain();
-            pondBedGain.gain.value = 0.16;
-            pondNoise.connect(pondBp);
-            pondBp.connect(pondBedGain);
-            pondBedGain.connect(this.buses[0]);
-            pondNoise.start();
-            pondLfo.start();
+            // Bus 0 · Still Pond: only drops and kalimba notes, see update(). The air stands still here.
 
             // Bus 1 · Tide of Lanterns: warm dusk air + soft reed fifth hum
             const duskNoise = ctx.createBufferSource();
@@ -1410,6 +1391,36 @@
             shoreSrc.start(0, 1.4);
             this.surf = {freq: shoreFilter.frequency, gain: shoreGain.gain};
 
+            // Bus 7 · Wind Meadow. Three soft voices made of the same noise: low air, the rustle of
+            // the blades, and a faint airy whistle. All of them follow the gusts on screen.
+            this.grassPan = ctx.createStereoPanner?.();
+            const meadowOut = this.grassPan || ctx.createGain();
+            meadowOut.connect(this.buses[7]);
+            const breath = (offset, level, ...filters) => {
+              const source = ctx.createBufferSource();
+              source.buffer = this.pinkBuffer;
+              source.loop = true;
+              let tail = source;
+              const nodes = filters.map(([type,freq,Q]) => {
+                const f = ctx.createBiquadFilter();
+                f.type = type;
+                f.frequency.value = freq;
+                f.Q.value = Q;
+                tail.connect(f);
+                return tail = f;
+              });
+              const volume = ctx.createGain();
+              volume.gain.value = level;
+              tail.connect(volume).connect(meadowOut);
+              source.start(0,offset);
+              return {gain:volume.gain, freq:nodes.map(f => f.frequency)};
+            };
+            this.grass = {
+              air: breath(.9, .36, ["lowpass",340,.4]),
+              rustle: breath(3.7, .12, ["bandpass",1250,.45], ["lowpass",2600,.3]),
+              whistle: breath(2.1, .0, ["bandpass",640,9], ["bandpass",640,9]),
+            };
+
             this.running = true;
             return true;
           } catch (err) {
@@ -1450,7 +1461,8 @@
         mix({a,b,k},force=false) {
           const left=busMap[a], right=busMap[b];
           this.activeBusIndex = k<.5 ? left : right;
-          this.evening = (a===6 ? 1-k : 0)+(b===6 ? k : 0);
+          const dusk = i => i===6 || i===8 || i===9; // chime, meadow and flock
+          this.evening = (dusk(a) ? 1-k : 0)+(dusk(b) ? k : 0);
           if (!this.running || this.muted) return;
           const now=this.ctx.currentTime;
           if (!force && now-this.lastMix<.045) return;
@@ -1470,6 +1482,12 @@
               bus.disconnect();
               this.connected.delete(i);
             }
+          }
+          // The soft air beneath all scenes falls silent over the pond
+          const pond = (a===0 ? 1-k : 0)+(b===0 ? k : 0);
+          if (force || this.lastPond!==pond) {
+            this.airBed.setTargetAtTime(.06*(1-pond),now,.25);
+            this.lastPond=pond;
           }
           if (force || this.lastEvening!==this.evening) {
             this.leaves.tone.setTargetAtTime(2900-1150*this.evening,now,.18);
@@ -1543,6 +1561,30 @@
           // A soft mallet note with a brief, glassy overtone.
           this.playVoice({freq, gain:.027*weight, attack:.018, decay:1.55, cutoff:2400, pan, destination});
           this.playVoice({freq:freq*2, gain:.006*weight, attack:.012, decay:.40, cutoff:3200, pan, destination});
+        }
+
+        // A hand through long grass: a short breath of noise that darkens as it fades
+        playRustle(pan, level = .10) {
+          if (!this.ctx || !this.running || this.muted || this.ctx.state !== "running") return;
+          const ctx = this.ctx, now = ctx.currentTime + .02;
+          const source = ctx.createBufferSource();
+          source.buffer = this.pinkBuffer;
+          const filter = ctx.createBiquadFilter();
+          filter.type = "bandpass";
+          filter.Q.value = .7;
+          filter.frequency.setValueAtTime(2100,now);
+          filter.frequency.exponentialRampToValueAtTime(800,now+.9);
+          const env = ctx.createGain();
+          env.gain.setValueAtTime(.0001,now);
+          env.gain.linearRampToValueAtTime(level,now+.14);
+          env.gain.exponentialRampToValueAtTime(.0001,now+1.15);
+          source.connect(filter).connect(env);
+          if (ctx.createStereoPanner) {
+            const panner = ctx.createStereoPanner();
+            panner.pan.value = clamp(pan,-.85,.85);
+            env.connect(panner).connect(this.touch);
+          } else env.connect(this.touch);
+          source.start(now,Math.random()*4,1.2);
         }
 
         // Delicate water droplet pitch bend for Still Pond
@@ -1644,7 +1686,10 @@
             this.playPondDroplet(pan, this.touch, 0.045);
             return;
           }
-          if (b === 6) {
+          if (b === 7) {
+            if (kind === "grass") this.playRustle(pan);
+            this.playVoice({ freq: f, type: "sine", gain: .017, attack: .16, decay: 2.8, cutoff: 1100, pan, destination: this.touch });
+          } else if (b === 6) {
             if (kind === "water") this.playPondDroplet(pan, this.touch, .043);
             else this.playVoice({freq: f*2, type: "sine", gain: .023, attack: .08, decay: 2.7,
               cutoff: 2800, pan, destination: this.touch});
@@ -4187,29 +4232,65 @@
         // Evening falls as the camera goes from the tree to the chime (light 0: morning, 1: sunset).
         // Sun, sky and mountains are far away: they keep their place while the tree passes by in front.
         // rain 1: the evening has cooled down to a grey-green rain sky
-        renderBase(ctx, w, h, k = 1, hold = false, light = hold ? 1 : k, rain = 0) {
-          const canopy = world.scenes[4];
-          const v = this.view(k, w, h, hold);
-          const dawn = canopy.morningSun(w, h);
-          const slide = -v.tau * 0.10 * (hold ? k : 1);
-          const sun = {
-            x: lerp(dawn.x, Math.max(w*.235, w*.64-h*.57), k),
-            y: lerp(dawn.y, v.hyF - h * 0.200, k),
-            r: lerp(dawn.r, Math.min(w * 0.150, h * 0.118), k),
-          };
+        renderBase(ctx, w, h, k = 1, hold = false, light = hold ? 1 : k, rain = 0, turn = 0, above = null) {
           // Clouds drift slowly in the settled view. Camera moves bypass the cache.
-          const skyTick = Math.floor(canopy.time * 10);
+          const skyTick = Math.floor(world.scenes[4].time * 10);
           if (this.skyTick !== skyTick && stillKey === this) stillKey = null;
           this.skyTick = skyTick;
-          stillBackground(ctx, this, c => {
-            canopy.renderBackdrop(c, w, h, 0, { evening: light, rain, sun });
-            c.save();
-            v.far(c, .16);
-            drawValley(c, w, h, CANOPY_HILLS.map((rgb, i) => `rgb(${via3(mix3(rgb, SUNSET_HILLS[i], light), CLOUD_HILLS[i], RAIN_HILLS[i], rain)})`), canopy.exitDistance(w) - slide);
-            c.restore();
+          stillBackground(ctx, this, c => this.renderSky(c, w, h, k, hold, light, rain, turn, above));
+          this.renderLake(ctx, w, h, k, hold, light, rain, turn);
+        }
+
+        // While the camera is still far from the tree, the meadow only shows above the near side of the bank
+        aboveBank(c, w, h, k, dx, dy) {
+          const v = this.view(k, w, h), bank = world.scenes[4].meadow;
+          if (bank.w !== w || bank.h !== h) bank.sow(w, h);
+          c.beginPath();
+          c.moveTo(-w, -h);
+          bank.front.forEach(([x, y], i) => {
+            const sx = w * .5 + (x - w * .5 - v.tau) * v.s + dx, sy = v.hyS + (y - v.hy) * v.s + dy;
+            if (!i) c.lineTo(-w, sy);
+            c.lineTo(sx, sy);
+            if (i === bank.front.length - 1) { c.lineTo(sx, h * 3); c.lineTo(w * 4, h * 3); }
           });
+          c.lineTo(w * 4, -h);
+          c.closePath();
+          c.clip();
+        }
+
+        // turn 1: the camera has turned on to the meadow. The far shore follows by a trace,
+        // and meanwhile the sun sinks until it touches the hills
+        sunset(w, h, k, turn = 1) {
+          const v = this.view(k, w, h);
+          const dawn = world.scenes[4].morningSun(w, h);
+          const r = lerp(dawn.r, Math.min(w * 0.150, h * 0.118), k);
+          return {
+            x: lerp(dawn.x, Math.max(w*.235, w*.64-h*.57), k) - w * 0.035 * turn,
+            y: lerp(lerp(dawn.y, v.hyF - h * 0.200, k), v.hyF - h * 0.074, turn),
+            r: r * (1 - 0.36 * turn),
+          };
+        }
+
+        farDepth(turn) { return .16 * (1 - turn); }
+
+        renderSky(c, w, h, k, hold, light, rain, turn = 0, above = null) {
+          const canopy = world.scenes[4];
+          const v = this.view(k, w, h, hold);
+          const slide = -v.tau * 0.10 * (hold ? k : 1) - w * 0.12 * turn;
+          canopy.renderBackdrop(c, w, h, 0, { evening: light, rain, sun: this.sunset(w, h, k, turn) });
+          if (above) above(c);
+          c.save();
+          v.far(c, this.farDepth(turn));
+          drawValley(c, w, h, CANOPY_HILLS.map((rgb, i) => `rgb(${via3(mix3(rgb, SUNSET_HILLS[i], light), CLOUD_HILLS[i], RAIN_HILLS[i], rain)})`), canopy.exitDistance(w) - slide);
+          c.restore();
+        }
+
+        renderLake(ctx, w, h, k, hold, light, rain, turn = 0) {
+          const canopy = world.scenes[4];
+          const v = this.view(k, w, h, hold);
+          const sun = this.sunset(w, h, k, turn);
           ctx.save();
-          v.far(ctx, 0.16);
+          v.far(ctx, this.farDepth(turn));
           canopy.renderWater(ctx, w, h, -v.tau, false, light);
           if (light > 0.002) {
             const hy = h * HZ;
@@ -5825,7 +5906,7 @@
       const CANOPY_HILLS = [[177, 130, 150], [123, 108, 146], [74, 90, 124]];
 
       /* -------------------------------------------------------------------------- */
-      /*  Scene VII · Firefly Shore                                                 */
+      /*  Scene IX · Firefly Shore                                                  */
       /* -------------------------------------------------------------------------- */
       // The bank below the chime, seen looking down. Positive distances from
       // the tide line point out into the lake, toward the next scene.
@@ -5857,6 +5938,7 @@
           this.time = 0;
           this.water = new Ripples(20);
           this.landingRipples = new Ripples(5);
+          this.turf = null;   // paints the ground above the beach during a transition
           this.dents = [];
           this.visits = new Map();
           this.sand = document.createElement("canvas");
@@ -6239,6 +6321,7 @@
           this.prepareSand();
           c.drawImage(this.sand,0,-h*.32,w,h*1.12);
           this.drawDents(c,w,h);
+          this.turf?.(c);
           this.drawSandDetails(c,w,h);
           const n = Math.ceil(clamp(w/8, 90, 240));
           if (this.samples?.length !== n+1) {
@@ -6382,7 +6465,7 @@
         }
       }
 
-      /* Scene VIII · Spring Rain */
+      /* Scene X · Spring Rain */
       class SpringRainScene {
         constructor() {
           this.numeral = "VIII";
@@ -6685,9 +6768,1155 @@
       }
 
       /* -------------------------------------------------------------------------- */
+      /*  Birds. One silhouette for all of them: the great flock in the evening sky */
+      /*  and the few that later cross the meadow toward the sun.                   */
+      /* -------------------------------------------------------------------------- */
+      const BIRD = [62, 36, 62];
+
+      // Seen from behind. r: half the wingspan · lift: -1 wings down, 1 wings up
+      function drawBird(c, x, y, r, lift) {
+        const fold = 1-.16*Math.max(0,-lift);
+        for (const side of [-1,1]) {
+          // Wing: broad at the shoulder, bent at the wrist, pointed at the tip
+          c.beginPath();
+          c.moveTo(x, y-r*.07);
+          c.quadraticCurveTo(x+side*r*.46*fold, y-r*(.30+.62*lift), x+side*r*fold, y-r*.95*lift);
+          c.quadraticCurveTo(x+side*r*.50*fold, y-r*(.06+.52*lift), x, y+r*.13);
+          c.fill();
+        }
+        c.beginPath();
+        c.ellipse(x,y+r*.02,r*.11,r*.17,0,0,TAU);
+        c.fill();
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /*  Scene VII · Evening Flock                                                 */
+      /*  High above the tree, the birds gather before the night.    No shape is    */
+      /*  prescribed: every bird only keeps its distance from its neighbours, flies */
+      /*  the way they fly and stays near them. The flock as a whole follows a slow,*/
+      /*  winding course. On it the flock stretches, narrows, swells and folds.     */
+      /*  Positions are in units of the screen height, with the origin in its middle */
+      /* -------------------------------------------------------------------------- */
+      const FLOCK = { horizon: .905, near: .075, speed: .20, tempo: .66 };
+
+      class EveningFlockScene {
+        constructor() {
+          this.name = "Evening Flock";
+          this.lightUI = true;
+          this.w = 1;
+          this.h = 1;
+          this.time = 0;
+          this.count = 0;
+          this.scares = [];
+          this.turnOf = 0;
+          this.cells = new Map();
+        }
+
+        resize(w, h) {
+          this.w = Math.max(1, w);
+          this.h = Math.max(1, h);
+          this.wide = clamp(w/h*.5-.16, .10, .60); // how far the course swings to the sides
+          this.tall = lerp(.21,.165,smoothstep(.6,1.4,w/h));
+          const count = Math.round(clamp(1050+900*w/h, 1500, 2600));
+          if (count !== this.count) this.gather(count);
+          this.sheet = null;
+        }
+
+        gather(count) {
+          this.count = count;
+          this.p = new Float32Array(3*count);
+          this.v = new Float32Array(3*count);
+          this.a = new Float32Array(3*count);
+          this.bank = new Float32Array(count);
+          this.beat = Float32Array.from({length:count}, () => Math.random()*TAU);
+          this.pace = Float32Array.from({length:count}, () => 11+Math.random()*5);
+          this.place = Float32Array.from({length:count}, Math.random); // from the head of the flock to its tail
+          this.reach = Float32Array.from({length:count}, () => .55+.75*Math.random());
+          for (let i=0;i<count;i++) {
+            const a = Math.random()*TAU, r = Math.sqrt(Math.random());
+            this.p.set([Math.cos(a)*r*.30*this.wide/.5, -.06+Math.sin(a)*r*.13, (Math.random()-.5)*.2],3*i);
+            this.v.set([-FLOCK.speed*(.8+.4*Math.random()), (Math.random()-.5)*.1, (Math.random()-.5)*.1],3*i);
+          }
+          this.settled = false;
+        }
+
+        // Let the first order emerge before anyone looks
+        prepare() {
+          if (this.settled) return;
+          this.settled = true;
+          for (let i=0;i<240;i++) this.fly(1/30);
+        }
+
+        // A point of the course at time t. The head flies ahead, the tail passes the same place later
+        course(t) {
+          return [
+            this.wide*(.78*Math.sin(t*.29)+.26*Math.sin(t*.67+1.1)),
+            -.080+this.tall*(.66*Math.sin(t*.43+.6)+.30*Math.sin(t*.81+2.4)),
+            .13*Math.sin(t*.37+1.9)+.05*Math.sin(t*.9),
+          ];
+        }
+
+        fly(dt) {
+          this.time += dt;
+          const {p, v, a, count, cells} = this, R = FLOCK.near, t = this.time;
+          // Neighbours are looked up in a grid; every bird decides anew in every second step
+          cells.clear();
+          const key = (x,y,z) => (x+64)*16384+(y+64)*128+z+64;
+          const cx = i => Math.floor(p[3*i]/R), cy = i => Math.floor(p[3*i+1]/R), cz = i => Math.floor(p[3*i+2]/R);
+          for (let i=0;i<count;i++) {
+            const k = key(cx(i),cy(i),cz(i));
+            const cell = cells.get(k);
+            if (cell) cell.push(i); else cells.set(k,[i]);
+          }
+          // Sample the course once for the whole flock: place, direction and width from head to tail
+          const N = 24, line = this.line ||= Array.from({length:N+1}, () => new Float32Array(7));
+          const length = 3.5+2.1*Math.sin(t*.19+.5)+.8*Math.sin(t*.41); // seconds between head and tail
+          line.forEach((l,j) => {
+            const s = j/N, at = t-s*length, here = this.course(at), next = this.course(at+.1);
+            const swell = .5+.5*Math.sin(s*7.4-t*.55), lobe = .5+.5*Math.sin(s*3.1+t*.23+1);
+            l.set(here);
+            for (let k=0;k<3;k++) l[3+k] = (next[k]-here[k])/.1;
+            l[6] = (.036+.125*swell*lobe+.055*lobe)*(1-.55*smoothstep(.70,1,s))*(1.28-.085*length);
+          });
+          const twist = .55*Math.sin(t*.21);
+          this.turnOf ^= 1;
+          for (let i=this.turnOf;i<count;i+=2) {
+            const q = 3*i, x = p[q], y = p[q+1], z = p[q+2];
+            let n=0, mx=0,my=0,mz=0, vx=0,vy=0,vz=0, sx=0,sy=0,sz=0;
+            const X=cx(i), Y=cy(i), Z=cz(i);
+            search: for (let u=0;u<27;u++) {
+              // Start in the own cell and in a different order for every bird
+              const m = u ? (u*7+i)%27 : 13;
+              const cell = cells.get(key(X+m%3-1, Y+Math.floor(m/3)%3-1, Z+Math.floor(m/9)-1));
+              if (!cell) continue;
+              const from = (i*5+u)%cell.length;
+              for (let c=0;c<cell.length && c<7;c++) {
+                const o = cell[(from+c)%cell.length];
+                if (o === i) continue;
+                const k = 3*o, dx = p[k]-x, dy = p[k+1]-y, dz = p[k+2]-z, d2 = dx*dx+dy*dy+dz*dz;
+                if (d2 > R*R) continue;
+                n++;
+                mx += dx; my += dy; mz += dz;
+                vx += v[k]; vy += v[k+1]; vz += v[k+2];
+                const room = .030;
+                if (d2 < room*room) { const f = 1/(d2+1e-5)*room; sx -= dx*f; sy -= dy*f; sz -= dz*f; }
+                if (n >= 16) break search;
+              }
+            }
+            let gx=0, gy=0, gz=0;
+            if (n) {
+              gx = 1.5*(vx/n-v[q])+.9*mx/n+.050*sx;
+              gy = 1.5*(vy/n-v[q+1])+.9*my/n+.050*sy;
+              gz = 1.5*(vz/n-v[q+2])+.9*mz/n+.050*sz;
+            }
+            // Every bird keeps roughly to one stretch of the course and drifts along it over time.
+            // Inside the flock it is free; only outside its width it is drawn back.
+            const slip = Math.abs(((this.place[i]+t*.011*(i%2 ? 1 : -1)+100)%1)*2-1)*N;
+            const j = Math.min(N-1,Math.floor(slip)), k = slip-j, A = line[j], B = line[j+1];
+            const dx = lerp(A[0],B[0],k)-x, dy = lerp(A[1],B[1],k)-y, dz = lerp(A[2],B[2],k)-z;
+            const tx = lerp(A[3],B[3],k), ty = lerp(A[4],B[4],k), tz = lerp(A[5],B[5],k);
+            const width = lerp(A[6],B[6],k)*this.reach[i];
+            const d = Math.hypot(dx,dy,dz)+1e-4, f = Math.min(1.5,7*Math.max(0,d-width))/d;
+            gx += f*dx+1.1*(tx-v[q]); gy += f*dy+1.1*(ty-v[q+1]); gz += f*dz+1.1*(tz-v[q+2]);
+            // A slow roll about the direction of flight twists wide parts into bands
+            const pace = Math.hypot(tx,ty,tz)+.03, roll = twist*Math.min(1,d/.05)/(pace*d)*.55;
+            gx += roll*(ty*dz-tz*dy); gy += roll*(tz*dx-tx*dz); gz += roll*(tx*dy-ty*dx);
+            // Stay in the picture
+            const side = this.w/this.h*.5-.05;
+            gx -= 3*Math.max(0,Math.abs(x)-side)*Math.sign(x);
+            gy -= 4*(Math.max(0,y-.16)+Math.min(0,y+.34));
+            gz -= 3*z*Math.max(0,Math.abs(z)-.20);
+            for (const s of this.scares) {
+              const dx = x-s.x, dy = y-s.y, d = Math.hypot(dx,dy)+.01;
+              const f = 5*s.power*Math.exp(-((d/.075)**2))*Math.exp(-s.t*2.6);
+              gx += f*dx/d; gy += f*dy/d; gz += f*.5*Math.sin(i);
+            }
+            const g = Math.hypot(gx,gy,gz), most = this.scares.length ? 3.4 : 1.9;
+            const cut = g>most ? most/g : 1;
+            a[q] = gx*cut; a[q+1] = gy*cut; a[q+2] = gz*cut;
+          }
+          for (let i=0;i<count;i++) {
+            const q = 3*i;
+            v[q] += a[q]*dt; v[q+1] += a[q+1]*dt; v[q+2] += a[q+2]*dt;
+            const s = Math.hypot(v[q],v[q+1],v[q+2])+1e-6;
+            const want = clamp(s, FLOCK.speed*.45, FLOCK.speed*1.8), f = lerp(1, want/s, Math.min(1,dt*9));
+            v[q] *= f; v[q+1] *= f*(1-dt*.15); v[q+2] *= f;
+            p[q] += v[q]*dt; p[q+1] += v[q+1]*dt; p[q+2] += v[q+2]*dt;
+            // Birds lean into their turns
+            const curve = (v[q]*a[q+1]-v[q+1]*a[q])/(FLOCK.speed*1.7);
+            this.bank[i] += (clamp(curve,-1,1)-this.bank[i])*Math.min(1,dt*5);
+            this.beat[i] += dt*this.pace[i];
+          }
+          for (const s of this.scares) s.t += dt;
+          while (this.scares.length && this.scares[0].t > 1.6) this.scares.shift();
+        }
+
+        update(dt) {
+          this.prepare();
+          this.fly(dt*FLOCK.tempo*(calmMotion.matches ? .5 : 1));
+          const hold = stroke?.sky;
+          if (hold) this.scare(hold.x, hold.y, 2.2*dt);
+        }
+
+        // The flock parts before a touch and closes again behind it
+        scare(x, y, power) {
+          this.scares.push({x:(x-this.w*.5)/this.h, y:y/this.h-.5, t:0, power});
+          if (this.scares.length > 24) this.scares.shift();
+        }
+        interact(x, y) { this.scare(x,y,1); return "birds"; }
+        drag(x0, y0, x1, y1) {
+          const d = Math.hypot(x1-x0,y1-y0)/this.h;
+          if (d > .004) this.scare(x1,y1,Math.min(.5,d*7));
+        }
+
+        // Twelve wing beats in three shades: near, middle and far
+        paintSheet() {
+          const size = this.cell = Math.ceil(clamp(this.h*.030*lastDpr,20,72));
+          const c = this.sheet = document.createElement("canvas");
+          c.width = 12*size; c.height = 3*size;
+          const g = c.getContext("2d");
+          [BIRD,[84,50,76],[112,68,92]].forEach((tone,row) => {
+            g.fillStyle = `rgb(${tone})`;
+            for (let i=0;i<12;i++) drawBird(g,(i+.5)*size,(row+.55)*size,size*.46,.10+.62*Math.sin(i/12*TAU));
+          });
+        }
+
+        drawBirds(c, alpha = 1) {
+          if (alpha <= .004) return;
+          if (!this.sheet) this.paintSheet();
+          const {p, w, h, cell} = this, base = c.getTransform();
+          c.save();
+          c.globalAlpha *= alpha;
+          for (let i=0;i<this.count;i++) {
+            const q = 3*i, depth = 1/(1.05+p[q+2]*1.5);
+            const x = w*.5+p[q]*h*depth, y = h*(.5+p[q+1]*depth);
+            // Turning birds show more of their wings, so waves of shade run through the flock
+            const r = h*.0070*depth*(.80+.55*Math.abs(this.bank[i]));
+            if (x<-r || x>w+r || y<-h || y>h*2) continue;
+            const row = p[q+2]<-.05 ? 0 : p[q+2]<.07 ? 1 : 2;
+            const beat = Math.floor(this.beat[i]/TAU*12)%12;
+            const turn = this.bank[i]*.75, cos = Math.cos(turn)*2*r/cell, sin = Math.sin(turn)*2*r/cell;
+            c.setTransform(base.a*cos, base.d*sin, -base.a*sin, base.d*cos, base.a*x+base.e, base.d*y+base.f);
+            c.drawImage(this.sheet, beat*cell,row*cell,cell,cell, -cell/2,-cell/2,cell,cell);
+          }
+          c.restore();
+        }
+
+        // The higher sky: the glow of the sun below, long veils of cloud, violet above
+        drawSky(c, w, h) {
+          const g = c.createLinearGradient(0,0,w*.05,h);
+          for (const [k,rgb] of [[0,[66,64,104]],[.26,[112,84,124]],[.50,[184,110,128]],[.72,[232,142,118]],[.90,[251,178,122]],[1,[255,204,142]]]) {
+            g.addColorStop(k,`rgb(${rgb})`);
+          }
+          c.fillStyle = g;
+          c.fillRect(-1,-h,w+2,h*3);
+          const sun = world.scenes[6].sunset(w,h,1), r = Math.max(w*.42,h*.55);
+          c.save();
+          c.globalCompositeOperation = "screen";
+          c.globalAlpha = .62;
+          c.drawImage(glowSprites.amber,sun.x-r,h*(FLOCK.horizon-.05)-r*.8,2*r,1.6*r);
+          c.restore();
+          const drift = world.scenes[4].time;
+          for (let i=0;i<9;i++) {
+            const low = ((i*.618+.12)%1), y = h*(.06+.90*low+.012*Math.sin(i*5));
+            const half = Math.max(w*.30,h*.34)*(.55+.55*Math.abs(Math.sin(i*2.3+.6)));
+            const x = w*(.5+.56*Math.sin(i*2.4+.7))+Math.sin(drift*.04+i)*h*.03;
+            const thick = h*(.006+.016*Math.abs(Math.sin(i*3.7)));
+            const tone = via3([146,110,150],[238,154,146],[255,214,164],low);
+            const v = c.createLinearGradient(x-half,0,x+half,0);
+            v.addColorStop(0,`rgba(${tone}, 0)`);
+            v.addColorStop(.46,`rgba(${tone}, ${.30+.22*low})`);
+            v.addColorStop(1,`rgba(${tone}, 0)`);
+            c.fillStyle = v;
+            c.beginPath();
+            c.moveTo(x-half,y);
+            c.bezierCurveTo(x-half*.4,y-thick*1.5,x+half*.2,y-thick*1.9,x+half,y);
+            c.bezierCurveTo(x+half*.35,y+thick*.7,x-half*.3,y+thick*.9,x-half,y);
+            c.fill();
+          }
+        }
+
+        // Drawn between the sky of the chime and the hills in front of it, then the sun once more on top
+        coverSky(c, w, h, e, sun) {
+          const cover = smoothstep(.12,.85,e), at = c.getTransform();
+          c.save();
+          c.setTransform(c.canvas.width/w,0,0,c.canvas.height/h,0,-(1-e)*.55*c.canvas.height);
+          c.globalAlpha = cover;
+          this.drawSky(c,w,h);
+          c.setTransform(at);
+          const disc = c.createLinearGradient(0,sun.y-sun.r,0,sun.y+sun.r);
+          disc.addColorStop(0,"rgb(255,243,207)");
+          disc.addColorStop(1,"rgb(255,201,138)");
+          c.fillStyle = disc;
+          c.globalAlpha = cover;
+          c.beginPath(); c.arc(sun.x,sun.y,sun.r,0,TAU); c.fill();
+          c.restore();
+        }
+
+        render(ctx, w, h) {
+          const chime = world.scenes[6], down = h*FLOCK.horizon-chime.view(1,w,h).hyF;
+          const tick = Math.floor(world.scenes[4].time*10);
+          if (this.skyTick !== tick && stillKey === this) stillKey = null;
+          this.skyTick = tick;
+          stillBackground(ctx, this, c => {
+            c.save();
+            c.translate(0,down);
+            chime.renderSky(c,w,h,1,false,1,0,1,c => this.coverSky(c,w,h,1,chime.sunset(w,h,1)));
+            c.restore();
+          });
+          ctx.save();
+          ctx.translate(0,down);
+          chime.renderLake(ctx,w,h,1,false,1,0,1);
+          ctx.restore();
+          rememberView(9,ctx);
+          this.drawBirds(ctx);
+        }
+
+        // e 0: the camera looks at chime or meadow · e 1: up here. The horizon stays in the picture;
+        // clouds and birds come down from above. hy is the height of the horizon at e 0
+        renderRise(ctx, w, h, e, hy, near = 1, turn = 1) {
+          const chime = world.scenes[6];
+          ctx.save();
+          ctx.translate(0,lerp(hy, h*FLOCK.horizon, e)-chime.view(near,w,h).hyF);
+          chime.renderBase(ctx,w,h,near,false,near,0,turn,
+            e>0 && (c => this.coverSky(c,w,h,e,chime.sunset(w,h,near,turn))));
+          ctx.restore();
+        }
+
+        renderAbove(ctx, w, h, e) {
+          ctx.save();
+          ctx.translate(0,-(1-e)*h*.95);
+          rememberView(9,ctx);
+          this.drawBirds(ctx,smoothstep(.06,.30,e));
+          ctx.restore();
+        }
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /*  Scene VIII · Wind Meadow                                                  */
+      /*  Behind the cherry tree and its reeds the bank widens into a meadow of     */
+      /*  long grass. The camera stands high above it: in the upper part of the    */
+      /*  meadow the line of sight meets the ground at 45 degrees, below it falls   */
+      /*  more steeply. The lake closes the view at the top.                        */
+      /*                                                                            */
+      /*  Ground coordinates: the camera stands one unit above the grass. A point   */
+      /*  x to the side and z away from it appears at (w/2 + F*x/z, horizon + F/z). */
+      /* -------------------------------------------------------------------------- */
+      const MEADOW = { horizon: .155, crest: .050, edge: 1.12, air: .40, near: .52, wind: .56, length: .185 };
+
+      // The near edge of the grass, as a share of the height: it runs down to the right exactly like
+      // the waterline of the shore below (FireflyShoreScene.bank), with a few small bays of its own
+      const beachRelief = (w, h) => clamp(w/h, .58, 1.28);
+      const meadowEdge = (x, relief) => MEADOW.edge
+        + relief*(.405*x - .059*(Math.sin(TAU*x-.35)+Math.sin(.35)))
+        + .013*Math.sin(9*x+.6) + .007*Math.sin(23*x+1);
+
+      const GRASS_COMMON = `#version 300 es
+        precision highp float;
+        uniform vec2 uView, uShift;
+        uniform float uHy, uF, uFlow, uTime, uBreeze, uSun, uRelief, uSlope;
+        uniform sampler2D uNoise, uPush;
+        out vec4 vColor;
+
+        // How far a point lies inside the near edge, as a share of the height. Same curve as meadowEdge
+        float inside(vec2 at) {
+          float x = at.x/uView.x;
+          return ${MEADOW.edge.toFixed(3)} + uRelief*(.405*x - .059*(sin(6.28319*x-.35)+.342898))
+            + .013*sin(9.*x+.6) + .007*sin(23.*x+1.) - at.y/uView.y;
+        }
+
+        // The far edge rolls gently; at its left end the meadow slopes down to the lake
+        float hill(float x, float z) {
+          float s = x/z*uF/uView.x;
+          float far = smoothstep(.5, 5., z);
+          float q = clamp((-.60-s)/uSlope, 0., 1.);
+          return uView.y*(far*(.012*sin(s*5.3+.9)+.007*sin(s*11.7+2.)) - .66*q*q*(1.6-.6*q));
+        }
+        // height: how far above the ground, in the same units
+        vec2 project(vec3 p) {
+          return vec2(uView.x*.5 + uF*p.x/p.z, uHy + uF*(1.-p.y)/p.z);
+        }
+        // Gust fronts, wider than they are deep, crossing the meadow from right to left
+        float gust(vec2 g) {
+          // Slow air in between bends the fronts, so that they never look like furrows
+          float eddy = texture(uNoise, vec2(g.x*.071 + uFlow*.021, g.y*.083)).r - .5;
+          float along = g.x + .55*g.y + 2.3*eddy + uFlow, across = g.y - .55*g.x;
+          float broad = texture(uNoise, vec2(along*.092, across*.061)).r;
+          float fine = texture(uNoise, vec2(along*.262 + uFlow*.05 + .37, across*.121 + .61)).r;
+          // Within a gust the grass runs in several crests, one behind the other
+          float crest = .5+.5*sin(along*4.4 + across*.55 + 9.*broad);
+          return smoothstep(.37, .73, .58*broad + .20*fine + .22*crest);
+        }
+        vec4 place(vec2 screen, float z) {
+          vec2 q = (screen + uShift)/uView*2. - 1.;
+          return vec4(q.x, -q.y, clamp((z-.2)/10., 0., 1.)*2. - 1., 1.);
+        }
+        // Three tones that change from the far edge (0) to the near one (1)
+        vec3 ramp(vec3 a, vec3 b, vec3 c, float t) {
+          return t<.42 ? mix(a, b, t/.42) : mix(b, c, (t-.42)/.58);
+        }
+        float nearness(float y) { return clamp((y-uHy)/(uView.y-uHy), 0., 1.); }
+        // Close to the camera the wind is gentler, which leads the eye into the distance
+        float calmer(float n) { return mix(1., ${MEADOW.near.toFixed(3)}, smoothstep(.22, .95, n)); }
+        vec3 rootTone(float n) {
+          return ramp(vec3(.66,.37,.385), vec3(.355,.205,.285), vec3(.17,.115,.205), n);
+        }`;
+
+      const GRASS_BLADE = GRASS_COMMON + `
+        layout(location=0) in vec4 aPlace; // x, z, length, width
+        layout(location=1) in vec4 aGrow;  // resting lean, colour, phase, kind: 0 blade, 1 stem, 2..3 hair of a seed head
+        uniform float uSegments;
+        void main() {
+          float row = float(gl_VertexID/2), side = gl_VertexID%2==0 ? -1. : 1.;
+          float t = min(1., row/uSegments), hair = t;
+          // A hair grows out of its stem at a fixed height and follows its curve
+          bool seed = aGrow.w > 1.5;
+          float rise = clamp(aGrow.w-2., 0., 1.);
+          if (seed) t = .66+.34*rise;
+          float x = aPlace.x, z = aPlace.y;
+          float lift = hill(x, z);
+          vec2 root = project(vec3(x, 0., z)); root.y -= lift;
+          float ease = calmer(nearness(root.y)), g = gust(vec2(x, z))*ease;
+
+          // The wind sets how far a blade leans; a hand pushes it aside
+          float flutter = sin(uTime*(2.3+aGrow.z*1.3) + aGrow.z*40. + x*5.)*(.035*ease+.075*g);
+          float blow = aGrow.x + g*(.80+.25*aGrow.z) + flutter + uBreeze*.30;
+          vec2 lean = vec2(-.94, .34)*blow;
+          vec2 push = texture(uPush, vec2((root.x/uView.x+.1)/1.2,
+            (root.y/uView.y-.1)/1.05)).xy;
+          float pressed = min(1., length(push));
+          lean = lean*(1.-.72*pressed) + push*1.25;
+          float bend = clamp(length(lean), .002, 1.42);
+          vec2 dir = lean/max(length(lean), .002);
+
+          // A blade is an arc of constant length: the more it bends, the lower its tip
+          float turn = bend*t;
+          float along = aPlace.z*(1.-cos(turn))/bend, up = aPlace.z*sin(turn)/bend;
+          vec3 p = vec3(x+dir.x*along, up, z-dir.y*along);
+          vec3 d = vec3(dir.x*sin(turn), cos(turn), -dir.y*sin(turn));
+          vec2 at = project(p); at.y -= lift;
+          vec2 tangent = vec2(d.x*p.z-p.x*d.z, -d.y*p.z-(1.-p.y)*d.z);
+          vec2 normal = vec2(-tangent.y, tangent.x)/max(length(tangent), .0001);
+          float shape = (1.-t*t)*(.72+.75*t*(1.-t));
+          float head = 0.;
+          if (aGrow.w > .5) shape = 1.-.4*t;
+          vec2 ahead = tangent/max(length(tangent), .0001);
+          if (seed) {
+            head = 1.;
+            float across = sign(aGrow.y-.5);
+            float size = aPlace.z*uF/z*.135*sin(3.1416*(.16+.76*rise))*(.75+.5*abs(aGrow.y-.5)*2.);
+            at += ahead*size*(hair*.80) + normal*across*size*(.37*hair-.12*hair*hair);
+            shape = .62*(1.-hair*hair);
+          }
+          at += normal*side*shape*aPlace.w*uF/z*.5;
+          gl_Position = place(at, z - .02*t - .01*head);
+
+          float n = nearness(root.y);
+          vec3 rootC = rootTone(n);
+          vec3 tip = ramp(vec3(.90,.58,.45), vec3(.71,.44,.385), vec3(.52,.315,.36), n);
+          vec3 olive = ramp(vec3(.84,.62,.42), vec3(.58,.485,.345), vec3(.36,.325,.31), n);
+          tip = mix(tip, olive, smoothstep(.35, .75, aGrow.y));
+          tip *= .84 + .30*fract(aGrow.y*7.3);
+          vec3 c = mix(rootC, tip, smoothstep(.02, .95, t));
+          // A bent blade turns its pale side to the evening sky, and so a wave becomes visible
+          vec3 sheen = ramp(vec3(1.,.885,.69), vec3(1.,.81,.57), vec3(1.,.70,.53), n);
+          float shine = pow(g, 1.25)*smoothstep(.10, .90, t)*mix(.88, .80, n);
+          c = mix(c*(1.-.24*(1.-g)*t), sheen, shine*(.66+.42*aGrow.z));
+          c = mix(c, sheen, .30*pressed*t);
+          c = mix(c, ramp(vec3(1.,.93,.80), vec3(1.,.885,.76), vec3(1.,.83,.735), n), head*(.22+.58*hair));
+          // The low sun warms the far grass beneath it
+          float glow = exp(-pow((root.x/uView.x-uSun)*2.7, 2.))*(1.-smoothstep(0., .55, n));
+          c += vec3(.20,.115,.02)*glow*(.35+.65*t);
+          // At the edge the foot of each blade fades into the sand
+          float open = 1.-smoothstep(.0, .13, inside(root));
+          float a = mix(1., smoothstep(-.05, .42, t), open);
+          vColor = vec4(min(c, 1.)*a, a);
+        }`;
+
+      const GRASS_GROUND = GRASS_COMMON + `
+        uniform vec2 uGrid, uRows;
+        void main() {
+          // Two triangles per cell, spelled out so the plane needs no buffer
+          int cell = gl_VertexID/6, k = gl_VertexID%6;
+          vec2 q = vec2(k==1||k==2||k==4 ? 1. : 0., k==2||k==4||k==5 ? 1. : 0.);
+          q = (q + vec2(float(cell%int(uGrid.x)), float(cell/int(uGrid.x))))/uGrid;
+          float y = mix(uRows.x, uRows.y, q.y*q.y*.6+q.y*.4);
+          float z = uF/(y-uHy), x = (mix(-.13-uSlope, 1.1, q.x)-.5)*uView.x*z/uF;
+          float n = nearness(y), g = gust(vec2(x, z))*calmer(n);
+          vec3 c = rootTone(n);
+          c = mix(c, ramp(vec3(1.,.80,.58), vec3(.86,.58,.45), vec3(.42,.29,.34), n), g*mix(.60, .25, n));
+          float glow = exp(-pow((x*uF/z/uView.x+.5-uSun)*2.7, 2.))*(1.-smoothstep(0., .55, n));
+          c += vec3(.16,.09,.015)*glow;
+          // Beneath the last blades the soil thins out, and its shade falls a little way onto the sand
+          float d = inside(vec2(uView.x*.5+uF*x/z, y));
+          float a = max(smoothstep(.02, .17, d), .80*smoothstep(-.17, .10, d));
+          c = mix(vec3(.172,.129,.212), c, smoothstep(.02, .22, d));
+          gl_Position = place(vec2(uView.x*.5+uF*x/z, y-hill(x, z)), z+.06);
+          vColor = vec4(c*a, a);
+        }`;
+
+      // The grass itself: one still list of blades that the graphics card bends in every frame.
+      class GrassField {
+        constructor(noise) {
+          this.canvas = document.createElement("canvas");
+          this.noise = noise;
+          this.blades = null;
+          this.ready = false;
+          this.canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); this.ready = false; });
+          this.canvas.addEventListener("webglcontextrestored", () => this.start());
+          this.start();
+        }
+
+        start() {
+          const gl = this.gl ||= this.canvas.getContext("webgl2", {alpha:true, antialias:true, depth:true});
+          if (!gl || gl.isContextLost()) return;
+          try {
+            const program = vertex => {
+              const p = gl.createProgram();
+              for (const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,`#version 300 es
+                precision mediump float; in vec4 vColor; out vec4 color; void main() { color = vColor; }`]]) {
+                const s = gl.createShader(type);
+                gl.shaderSource(s, source);
+                gl.compileShader(s);
+                gl.attachShader(p, s);
+              }
+              gl.linkProgram(p);
+              if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+                throw new Error(gl.getAttachedShaders(p).map(s => gl.getShaderInfoLog(s)).join("\n"));
+              }
+              const at = new Map();
+              for (let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++) {
+                const {name} = gl.getActiveUniform(p,i);
+                at.set(name, gl.getUniformLocation(p,name));
+              }
+              return {p, at};
+            };
+            this.blade = program(GRASS_BLADE);
+            this.ground = program(GRASS_GROUND);
+            const texture = (unit, wrap) => {
+              const t = gl.createTexture();
+              gl.activeTexture(gl.TEXTURE0+unit);
+              gl.bindTexture(gl.TEXTURE_2D, t);
+              for (const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],
+                                   [gl.TEXTURE_WRAP_S,wrap],[gl.TEXTURE_WRAP_T,wrap]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
+            };
+            texture(0, gl.REPEAT);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.R16F,NOISE_SIZE,NOISE_SIZE,0,gl.RED,gl.FLOAT,this.noise);
+            texture(1, gl.CLAMP_TO_EDGE);
+            this.pushSize = 0;
+            this.vao = gl.createVertexArray();
+            this.bare = gl.createVertexArray();
+            this.buffer = gl.createBuffer();
+            gl.enable(gl.DEPTH_TEST);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            this.ready = true;
+            if (this.blades) this.sow(this.blades);
+          } catch (err) {
+            console.warn("Stillness: the meadow is drawn without WebGL", err);
+            this.ready = false;
+          }
+        }
+
+        // blades: {data, ranges:[[first, count, segments, onlyWhilePanning]]}, eight numbers per blade
+        sow(blades) {
+          this.blades = blades;
+          if (!this.ready) return;
+          const gl = this.gl;
+          gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, blades.data, gl.STATIC_DRAW);
+        }
+
+        draw(cols, rows, uniforms, push) {
+          const gl = this.gl;
+          // Beyond this size more pixels only cost time: a blade is already several pixels wide
+          const k = Math.min(1, Math.sqrt(3.7e6/(cols*rows)));
+          cols = Math.round(cols*k); rows = Math.round(rows*k);
+          if (this.canvas.width !== cols || this.canvas.height !== rows) {
+            this.canvas.width = cols;
+            this.canvas.height = rows;
+          }
+          gl.viewport(0,0,cols,rows);
+          gl.clearColor(0,0,0,0);
+          gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+          if (push) {
+            gl.activeTexture(gl.TEXTURE1);
+            if (!this.pushSize) {
+              gl.texImage2D(gl.TEXTURE_2D,0,gl.RG16F,PUSH_COLS,PUSH_ROWS,0,gl.RG,gl.FLOAT,push);
+              this.pushSize = 1;
+            } else gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,PUSH_COLS,PUSH_ROWS,gl.RG,gl.FLOAT,push);
+          }
+          const use = ({p, at}) => {
+            gl.useProgram(p);
+            gl.uniform1i(at.get("uNoise"),0);
+            gl.uniform1i(at.get("uPush"),1);
+            for (const [name,v] of Object.entries(uniforms)) {
+              const u = at.get(name);
+              if (u) Array.isArray(v) ? gl.uniform2f(u,...v) : gl.uniform1f(u,v);
+            }
+            return at;
+          };
+          use(this.ground);
+          gl.bindVertexArray(this.bare);
+          gl.drawArrays(gl.TRIANGLES,0,6*uniforms.uGrid[0]*uniforms.uGrid[1]);
+          const at = use(this.blade);
+          gl.bindVertexArray(this.vao);
+          gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
+          for (const [first,count,segments,panning,far] of this.blades.ranges) {
+            // Once the camera has sunk toward the beach, the far half of the meadow is out of sight
+            if (!count || (panning && uniforms.uShift[0] <= 0) || (far && uniforms.uShift[1] < -.5*uniforms.uView[1])) continue;
+            for (let i=0;i<2;i++) {
+              gl.enableVertexAttribArray(i);
+              gl.vertexAttribPointer(i,4,gl.FLOAT,false,32,first*32+i*16);
+              gl.vertexAttribDivisor(i,1);
+            }
+            gl.uniform1f(at.get("uSegments"),segments);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,2*segments+1,count);
+          }
+        }
+      }
+
+      const NOISE_SIZE = 256, PUSH_COLS = 112, PUSH_ROWS = 72;
+
+      class WindMeadowScene {
+        constructor() {
+          this.name = "Wind Meadow";
+          this.lightUI = false;
+          this.w = 1;
+          this.h = 1;
+          this.time = 0;
+          this.flow = 0;      // how far the wind has travelled
+          this.breeze = 0;    // extra wind after a touch in the sky
+          this.breezePush = 0;
+          this.noise = this.buildNoise();
+          this.push = new Float32Array(2*PUSH_COLS*PUSH_ROWS);     // how far the grass is pushed aside
+          this.pushVel = new Float32Array(2*PUSH_COLS*PUSH_ROWS);
+          this.pushLive = false;
+          this.petals = [];
+          this.motes = [];
+          this.loose = [];    // pollen shaken out of the grass by a touch
+          this.grass = null;
+          this.flock = null;     // birds on their way to the sun
+          this.flockWait = 2.5;  // seconds until the next flock, counted while the meadow is in view
+        }
+
+        // Smooth noise that repeats without a seam. Shader and petals read the same wind from it.
+        buildNoise() {
+          const N = NOISE_SIZE, out = new Float32Array(N*N);
+          let seed = 71;
+          const rnd = () => (seed = seed*16807%2147483647)/2147483647;
+          for (const [cells,weight] of [[8,.62],[16,.27],[32,.11]]) {
+            const grid = Float32Array.from({length:cells*cells}, rnd);
+            for (let y=0;y<N;y++) for (let x=0;x<N;x++) {
+              const u = x*cells/N, v = y*cells/N, i = Math.floor(u), j = Math.floor(v);
+              const fade = t => t*t*t*(t*(t*6-15)+10);
+              const at = (a,b) => grid[(b%cells)*cells+a%cells];
+              const s = fade(u-i), t = fade(v-j);
+              out[y*N+x] += weight*lerp(lerp(at(i,j),at(i+1,j),s), lerp(at(i,j+1),at(i+1,j+1),s), t);
+            }
+          }
+          return out;
+        }
+
+        readNoise(u, v) {
+          const N = NOISE_SIZE, x = u*N-.5, y = v*N-.5, i = Math.floor(x), j = Math.floor(y);
+          const at = (a,b) => this.noise[(b&(N-1))*N+(a&(N-1))];
+          return lerp(lerp(at(i,j),at(i+1,j),x-i), lerp(at(i,j+1),at(i+1,j+1),x-i), y-j);
+        }
+
+        // The same gust as in the shader, at a point of the ground
+        gust(x, z) {
+          const eddy = this.readNoise(x*.071+this.flow*.021, z*.083)-.5;
+          const along = x+.55*z+2.3*eddy+this.flow, across = z-.55*x;
+          const broad = this.readNoise(along*.092, across*.061);
+          const fine = this.readNoise(along*.262+this.flow*.05+.37, across*.121+.61);
+          const crest = .5+.5*Math.sin(along*4.4+across*.55+9*broad);
+          return smoothstep(.37,.73, .58*broad+.20*fine+.22*crest);
+        }
+
+        // Pixels per ground unit on a given line of the screen
+        scaleAt(y) { return Math.max(1, y-this.hy); }
+        gustAt(x, y) {
+          const s = this.scaleAt(y);
+          return this.gust((x-this.w*.5)/s, this.focal/s);
+        }
+
+        resize(w, h) {
+          const sx = w/this.w, sy = h/this.h, first = this.w === 1;
+          this.w = Math.max(1, w);
+          this.h = Math.max(1, h);
+          this.hy = h*MEADOW.horizon;
+          this.focal = (h-this.hy)*.40; // 45 degrees a little above the middle of the meadow, steeper below
+          this.crestY = this.hy+h*MEADOW.crest;
+          this.relief = beachRelief(w,h);
+          this.front = meadowEdge(1,this.relief)+.10;    // nearest line with grass on it
+          // From here to the shore: so far that the last tufts have left the frame on arrival
+          this.way = this.front+.05;
+          this.slope = .42*Math.max(1,.9*h/w);           // width of the slope at the left end
+          this.sown = false;
+          this.push.fill(0);
+          this.pushVel.fill(0);
+          this.pushLive = true;
+          if (first) {
+            for (let i=0;i<6;i++) this.petals.push(this.newPetal((i+Math.random())/6));
+            for (let i=0;i<7;i++) this.motes.push(this.newMote((i+Math.random())/7));
+          } else for (const p of [...this.petals,...this.motes,...this.loose]) { p.x *= sx; p.y *= sy; }
+        }
+
+        // Blades from near to far, so that the graphics card can skip what they cover
+        sow() {
+          if (this.sown) return;
+          this.sown = true;
+          this.grass ||= new GrassField(this.noise);
+          const {w, h, hy, focal:F} = this;
+          let seed = 97;
+          const rnd = () => (seed = seed*16807%2147483647)/2147483647;
+          const top = this.crestY-hy, bottom = h*this.front-hy;
+          // A share u of all blades stands nearer than s. They crowd toward the far edge,
+          // where each one covers less of the ground.
+          const e = -.22, a = bottom**e, b = top**e;
+          const line = u => lerp(a, b, u)**(1/e);
+          const edge = (sx, s) => meadowEdge(sx/w,this.relief)-(hy+s)/h;
+          const rows = (from, to, count, segments, pan) => {
+            const first = list.length/8;
+            const kept = [];
+            for (let i=0;i<count;i++) {
+              const u = (i+rnd())/count, s = line(u);
+              const sx = lerp(from, to, (i*.7548777+rnd()*.02)%1)*w;
+              const z = F/s, x = (sx-w*.5)/s;
+              // Tufts of longer and shorter grass
+              const tuft = .5+.5*Math.sin(x*2.3+1.7*Math.sin(z*2.1))*Math.sin(z*3.4+1.3*Math.sin(x*1.7));
+              const end = smoothstep(-.10-this.slope, -.10-this.slope*.48, sx/w);
+              // Toward the beach the grass grows shorter and shorter
+              const d = edge(sx,s);
+              if (d < .02) continue;
+              const near = lerp(.20,1,smoothstep(.0,.34,d)**.85);
+              const tall = MEADOW.length*(.62+.46*rnd())*(.84+.30*tuft)*(.3+.7*end)*near;
+              // Far blades are drawn wider than they are, so none falls between two pixels
+              const wide = Math.max(tall*lerp(.050,.072,rnd()), h*.0019/s);
+              kept.push([x, z, tall, wide, .10+.26*rnd()*rnd()+.10*tuft, clamp(.62*rnd()+.42*tuft,0,.999), rnd(), 0]);
+            }
+            for (const k of kept) list.push(...k);
+            ranges.push([first, kept.length, segments, pan]);
+          };
+          const list = [], ranges = [];
+          const total = Math.round(clamp(21500*w/h, 10500, 45000));
+          rows(-.05, 1.09, total, 4, false);
+          rows(-.13-this.slope, -.05, Math.round(total*.84*this.slope*1.19), 3, true);
+          // Short turf fills the edge, then single tufts stand on the sand
+          {
+            const first = list.length/8, count = Math.round(clamp(6400*w/h, 3600, 12000));
+            let sx = 0, d = 0, size = 0;
+            for (let i=0,left=0;i<count;i++) {
+              if (left-- <= 0) {
+                left = 3+Math.floor(rnd()*6);
+                sx = (rnd()*1.14-.07)*w;
+                d = .23-.31*Math.sqrt(rnd());
+                size = lerp(.24,.62,smoothstep(-.08,.20,d))*(.7+.5*rnd());
+                if (d < 0 && rnd() < .55-6*d) { left = 0; continue; }
+              }
+              const fx = sx+(rnd()-.5)*h*.030, s = (meadowEdge(sx/w,this.relief)-d+(rnd()-.5)*.012)*h-hy;
+              const tall = h*.096*size*(.6+.7*rnd())/s;
+              list.push((fx-w*.5)/s, F/s, tall, Math.max(tall*.085,h*.0017/s),
+                .12+.42*rnd(), clamp(.35+.6*rnd(),0,.999), rnd(), 0);
+            }
+            ranges.push([first,list.length/8-first,3,false]);
+          }
+          // Seed heads. Few as they are, any regular spacing would show as lines. So each one falls on a
+          // random place and keeps a random distance from the others: some stand alone, some in small groups.
+          const heads = [], wanted = Math.round(total*.0062);
+          for (let tries=0;tries<wanted*60 && heads.length<wanted;tries++) {
+            const s = line(rnd()), sx = lerp(-.04,1.09,rnd())*w;
+            if (edge(sx,s) < .22) continue;
+            const x = (sx-w*.5)/s, z = F/s;
+            if (this.readNoise(x*.19+.31, z*.23+.17) < .36+.30*rnd()) continue;
+            const room = rnd()<.32 ? .035 : .09+.17*rnd();
+            if (heads.some(q => Math.hypot(q.sx-sx,(q.s-s)*1.3) < room*Math.min(q.s,s))) continue;
+            heads.push({sx, s, stem:[x, z, MEADOW.length*(1.12+.62*rnd()), Math.max(.0058,h*.0011/s), .06+.34*rnd(), 0, rnd()]});
+          }
+          for (const hairy of [false,true]) {
+            const first = list.length/8;
+            for (const {s,stem} of heads) {
+              if (!hairy) { list.push(...stem, 1); continue; }
+              // Distant heads need fewer hairs
+              for (let q=0,n=s<h*.2 ? 14 : 36;q<n;q++) {
+                stem[5] = (q%2 ? 1 : 0)+(q%2 ? -1 : 1)*.49*((q*.618034+stem[6])%1);
+                list.push(...stem, 2+(q+.5)/n);
+              }
+            }
+            ranges.push([first,list.length/8-first,hairy ? 2 : 6,false]);
+          }
+          // Beyond the middle distance two joints are enough
+          const kept = ranges[0][1], close = Math.round(kept*.45);
+          ranges.splice(0,1,[0,close,4,false],[close,kept-close,2,false,true]);
+          this.grass.sow({data:new Float32Array(list), ranges});
+        }
+
+        /* ---- Touch ---- */
+
+        // Presses the grass away from a point; (dx, dy) carries it along with a stroke
+        press(x, y, power, dx = 0, dy = 0) {
+          const {w, h} = this;
+          const s = this.scaleAt(y);
+          const flat = clamp(s/this.focal, .34, 1.15);
+          const radius = clamp(s*.21, h*.034, h*.115);
+          this.pushLive = true;
+          for (let j=0;j<PUSH_ROWS;j++) {
+            const cy = ((j+.5)/PUSH_ROWS*1.05+.1)*h;
+            for (let i=0;i<PUSH_COLS;i++) {
+              const cx = ((i+.5)/PUSH_COLS*1.2-.1)*w;
+              const ex = (cx-x)/radius, ey = (cy-y)/(radius*flat), d = Math.hypot(ex,ey);
+              if (d > 2.2) continue;
+              const force = power*Math.exp(-1.35*d*d), out = smoothstep(0,.40,d)/(d||1);
+              const k = 2*(j*PUSH_COLS+i);
+              this.pushVel[k] += force*(ex*out+dx);
+              this.pushVel[k+1] += force*(ey*out+dy);
+            }
+          }
+        }
+
+        // Every cell is a damped spring that also drags its neighbours along,
+        // so a push runs outward through the grass and then swings back
+        relax(dt) {
+          if (!this.pushLive) return;
+          const p = this.push, v = this.pushVel, row = 2*PUSH_COLS;
+          let most = 0;
+          for (let k=0;k<p.length;k++) {
+            const i = (k>>1)%PUSH_COLS;
+            const left = i ? p[k-2] : 0, right = i<PUSH_COLS-1 ? p[k+2] : 0;
+            const above = k>=row ? p[k-row] : 0, below = k<p.length-row ? p[k+row] : 0;
+            v[k] += dt*(34*(left+right+above+below-4*p[k]) - 11*p[k] - 2.5*v[k]);
+          }
+          for (let k=0;k<p.length;k++) {
+            p[k] = clamp(p[k]+v[k]*dt, -1.3, 1.3);
+            most = Math.max(most, Math.abs(p[k]), Math.abs(v[k])*.2);
+          }
+          if (most < .002) { p.fill(0); v.fill(0); this.pushLive = false; this.pushSettled = true; }
+        }
+
+        // The hand meets the tips, the push acts on the roots a little lower on the screen
+        rootY(y) { return y+this.scaleAt(y)*MEADOW.length*.42; }
+
+        interact(x, y) {
+          if (y < this.crestY) {
+            this.breezePush = Math.min(1.6, this.breezePush+.9);
+            return "breeze";
+          }
+          this.press(x, this.rootY(y), 8);
+          const s = this.scaleAt(y);
+          for (let i=0;i<3;i++) this.shake(x, y, s);
+          return "grass";
+        }
+
+        drag(x0, y0, x1, y1) {
+          if (y1 < this.crestY) return;
+          const d = Math.hypot(x1-x0,y1-y0);
+          if (d < 1) return;
+          const reach = Math.min(1, d/(this.h*.05));
+          this.press(x1, this.rootY(y1), 3.4*reach, 1.1*(x1-x0)/d, 1.1*(y1-y0)/d);
+          if (Math.random() < reach*.06) this.shake(x1, y1, this.scaleAt(y1));
+        }
+
+        shake(x, y, s) {
+          const a = Math.random()*TAU, r = Math.sqrt(Math.random())*s*.20;
+          const fresh = this.newMote(0);
+          Object.assign(fresh, {
+            x:x+Math.cos(a)*r, y:y+Math.sin(a)*r*.6+s*.1, high:.10, age:0, life:3.2+Math.random()*2.4,
+            kx:Math.cos(a)*(.25+.45*Math.random()), up:.26+.34*Math.random(),
+          });
+          this.loose.push(fresh);
+          if (this.loose.length > 40) this.loose.shift();
+        }
+
+        /* ---- What the wind carries over the grass ---- */
+
+        // y is the line of ground beneath; high is the height above it in ground units
+        newPetal(at) {
+          const depth = Math.sqrt(Math.random());
+          return {
+            petal:true, x:(at ? 1.12-1.2*at : 1.08+.45*Math.random())*this.w, y:lerp(this.crestY+this.h*.02, this.h*MEADOW.air, depth),
+            high:.24+Math.random()*.34, pace:.62+Math.random()*.72, age:at ? 9 : 0,
+            rot:Math.random()*TAU, spin:(Math.random()-.5)*1.6, tumble:Math.random()*TAU,
+            turn:1.1+Math.random()*1.2, phase:Math.random()*TAU, tone:Math.floor(Math.random()*3), kx:0, up:0,
+          };
+        }
+
+        newMote(at) {
+          return {
+            x:(at ? 1.08-1.16*at : 1.04+.25*Math.random())*this.w, y:lerp(this.crestY, this.h*MEADOW.air, Math.random()),
+            high:.12+Math.random()*.42, pace:.42+Math.random()*.5, age:at ? 9 : 0,
+            size:.6+Math.random()*.8, phase:Math.random()*TAU, kx:0, up:0,
+          };
+        }
+
+        carry(p, dt) {
+          const s = this.scaleAt(p.y);
+          const g = p.g = this.gustAt(p.x, p.y);
+          p.age += dt;
+          p.phase += dt*(p.petal ? 1.35 : .8);
+          // A gust picks everything up, tosses it over the crest of the wave and lets it sink again
+          const calm = calmMotion.matches ? .5 : 1;
+          const eddy = Math.sin(p.phase), swing = Math.cos(p.phase*.83+p.pace*9);
+          p.x -= dt*calm*s*p.pace*(.20+.62*g+.45*this.breeze + (p.petal ? .19 : .10)*eddy);
+          p.x += dt*s*p.kx;
+          p.kx *= Math.exp(-dt*2.2);
+          p.up *= Math.exp(-dt*1.5);
+          p.lift = lerp(p.lift ?? 0, .16*g+.09*swing, 1-Math.exp(-dt*2.4));
+          p.high += dt*p.up;
+          p.y += dt*s*.030*Math.sin(p.phase*.41+p.pace*5);
+          // Petals and pollen stay over the far grass; only what a touch shakes loose starts where it was touched
+          p.y = clamp(p.y, this.crestY, this.h*(p.life ? 1.1 : MEADOW.air+.02));
+          if (p.petal) {
+            p.tumble += dt*p.turn*(1+1.5*g);
+            p.rot += dt*(p.spin+.9*eddy*g);
+          }
+        }
+
+        update(dt) {
+          const calm = calmMotion.matches ? .5 : 1;
+          this.time += dt*calm;
+          this.breezePush = Math.max(0, this.breezePush-dt*.55);
+          this.breeze += (this.breezePush-this.breeze)*(1-Math.exp(-dt/.6));
+          this.flow += dt*calm*MEADOW.wind*(1+.9*this.breeze);
+          const hold = stroke?.grass;
+          if (hold) this.press(hold.x, this.rootY(hold.y), 20*dt);
+          this.relax(dt);
+          this.updateFlock(dt*calm);
+          const edge = .08*this.w;
+          this.petals.forEach((p,i) => {
+            this.carry(p,dt);
+            if (p.x < -edge) this.petals[i] = this.newPetal(0);
+          });
+          this.motes.forEach((p,i) => {
+            this.carry(p,dt);
+            if (p.x < -edge) this.motes[i] = this.newMote(0);
+          });
+          for (const p of this.loose) this.carry(p,dt);
+          this.loose = this.loose.filter(p => p.age<p.life && p.x>-edge);
+        }
+
+        /* ---- Birds: a few from the great flock ---- */
+
+        // They fly straight away from the camera toward the sun. In perspective every such path runs to
+        // one point, the sun, while size and speed on screen shrink with the distance.
+        updateFlock(dt) {
+          if (!this.flock) {
+            if (activeIdx === 8 && !tr) this.flockWait -= dt;
+            if (this.flockWait > 0) return;
+            // A loose, uneven wedge: side and height in wingspans, lag in distance behind the first bird
+            const wedge = [[-2.3,-.2,0],[-1.2,.8,.03],[-.6,-.9,.05],[.5,.3,.07],[1.5,1.3,.10],[1.9,-.5,.12],[3.2,.5,.15]];
+            this.flock = {far:1, birds:wedge.map(([side,rise,lag]) => ({
+              side:side+(Math.random()-.5)*.7, rise:rise+(Math.random()-.5)*.6, lag:lag+Math.random()*.03,
+              flap:Math.random()*TAU, pace:7.2+Math.random()*1.5, rest:Math.random()*TAU,
+            }))};
+          }
+          const f = this.flock;
+          f.far += dt*.30;
+          for (const b of f.birds) { b.flap += dt*b.pace; b.rest += dt*.75; }
+          if (f.far > 9.6) { this.flock = null; this.flockWait = 24+Math.random()*16; }
+        }
+
+        drawFlock(c, k) {
+          if (!this.flock) return;
+          const {w, h} = this;
+          const sun = world.scenes[6].sunset(w,h,1), last = 9.6;
+          const sunX = sun.x, sunY = this.hy-h*.074-sun.r*.55; // the part of the disc above the hills
+          const fromX = Math.max(1.12*w, w+h*.16), fromY = h*.31, span = h*.052;
+          c.save();
+          c.lineCap = "round";
+          for (const b of this.flock.birds) {
+            const d = this.flock.far-b.lag;
+            if (d < .7) continue;
+            // The flock arrives at the sun while it still has a little size left
+            const way = (1/d-1/last)/(1-1/last), size = span*d**-.86;
+            const x = sunX+(fromX-sunX)*way+b.side*size;
+            const y = sunY+(fromY-sunY)*way-b.rise*size+Math.sin(b.rest*1.3)*size*.12;
+            const r = size*.5;
+            if (x > w+r*2) continue;
+            // A few strokes, then a short glide
+            const glide = smoothstep(.35,.85,Math.sin(b.rest));
+            const lift = lerp(Math.sin(b.flap)*.62, .20, glide);
+            c.globalAlpha = k*.88*(1-smoothstep(8.2,9.4,d));
+            c.fillStyle = `rgb(${mix3(BIRD,[98,48,70],smoothstep(1.5,8,d))})`;
+            drawBird(c,x,y,r,lift);
+          }
+          c.restore();
+        }
+
+        drawAir(c, k = 1) {
+          if (k <= .004) return;
+          this.drawFlock(c, k);
+          const {w} = this;
+          const tree = world.scenes[4];
+          const fade = p => k*smoothstep(0,.5,p.age)*(p.life ? 1-smoothstep(p.life-1.4,p.life,p.age) : 1)
+            * smoothstep(-.07*w,.02*w,p.x)*smoothstep(-.07*w,.02*w,w-p.x);
+          c.save();
+          c.globalCompositeOperation = "screen";
+          for (const p of [...this.motes,...this.loose]) {
+            const s = this.scaleAt(p.y);
+            const y = p.y-s*(p.high+(p.lift||0));
+            const a = fade(p)*(.34+.30*Math.sin(p.phase*2.1)+.42*(p.g||0));
+            if (a < .02) continue;
+            const r = clamp(s*.011*p.size, this.h*.0016, this.h*.0046);
+            c.globalAlpha = Math.min(1,a)*.9;
+            c.drawImage(glowSprites.amber, p.x-r*5.2, y-r*5.2, r*10.4, r*10.4);
+            c.globalAlpha = Math.min(1,a);
+            c.fillStyle = "#fff0c4";
+            c.beginPath(); c.arc(p.x,y,r*.5,0,TAU); c.fill();
+          }
+          c.restore();
+          for (const p of this.petals) {
+            const s = this.scaleAt(p.y);
+            const y = p.y-s*(p.high+(p.lift||0));
+            const flat = .30+.70*Math.abs(Math.cos(p.tumble));
+            tree.drawPetal(c, p.x, y, p.rot, clamp(s*.026,this.h*.0052,this.h*.0145), flat,
+              ["rgb(255,214,214)","rgb(250,184,196)","rgb(255,232,222)"][p.tone], .94*fade(p));
+          }
+        }
+
+        /* ---- Layers ---- */
+
+        get sunX() { return world.scenes[6].sunset(this.w, this.h, 1).x/this.w; }
+
+        // Sky, hills and lake of the chime, seen with the camera tilted down
+        renderFar(ctx, w, h) {
+          const chime = world.scenes[6];
+          const up = this.hy-chime.view(1,w,h).hyF;
+          const tick = Math.floor(world.scenes[4].time*10);
+          if (this.skyTick !== tick && stillKey === this) stillKey = null;
+          this.skyTick = tick;
+          stillBackground(ctx, this, c => {
+            c.save();
+            c.beginPath();
+            c.rect(0,0,w,this.crestY+h*.08);
+            c.clip();
+            c.translate(0,up);
+            chime.renderSky(c,w,h,1,false,1,0,1);
+            c.restore();
+          });
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0,0,w,this.crestY+h*.08);
+          ctx.clip();
+          ctx.translate(0,up);
+          chime.renderLake(ctx,w,h,1,false,1,0,1);
+          ctx.restore();
+        }
+
+        // Something dark lies beneath the grass, should a frame of it ever be missing
+        renderSoil(ctx, w, h) {
+          ctx.fillStyle = "#3a2539";
+          ctx.fillRect(0,this.crestY+h*.06,w,h*2);
+        }
+
+        // (dx, dy): where the camera sees the meadow while it still turns or already leaves
+        renderGrass(ctx, w, h, dx = 0, dy = 0) {
+          // The camera may already have moved the canvas
+          const t = ctx.getTransform(), kx = ctx.canvas.width/w, ky = ctx.canvas.height/h;
+          dx += t.e/kx; dy += t.f/ky;
+          if (dx >= w*(1.13+this.slope) || dy <= -h*(this.front+.1) || dy >= h-this.crestY+h*.05) return;
+          ctx.save();
+          ctx.setTransform(kx,0,0,ky,0,0);
+          this.paintGrass(ctx,w,h,dx,dy);
+          ctx.restore();
+        }
+
+        paintGrass(c, w, h, dx, dy) {
+          this.sow();
+          const g = this.grass;
+          if (!g.ready) return this.renderPlain(c,w,h,dx,dy);
+          const push = this.pushLive || this.pushSettled || !g.pushSize ? this.push : null;
+          this.pushSettled = false;
+          g.draw(c.canvas.width, c.canvas.height, {
+            uView:[w,h], uShift:[dx,dy], uHy:this.hy, uF:this.focal, uFlow:this.flow, uTime:this.time,
+            uBreeze:this.breeze, uSun:this.sunX, uGrid:[64,40], uRows:[this.crestY,h*(this.front+.10)],
+            uRelief:this.relief, uSlope:this.slope,
+          }, push);
+          c.drawImage(g.canvas,0,0,w,h);
+        }
+
+        // The strip of beach between the grass and the view of the shore: the topmost row of
+        // sand in that view simply goes on upward, so the two meet without a seam
+        drawSand(c, w, h) {
+          const {sand} = world.scenes[7];
+          c.drawImage(sand,0,Math.round(sand.height*.32/1.12),sand.width,1,0,-h,w,h);
+        }
+
+        // Without WebGL: the same wind and the same blades, but far fewer and broader ones
+        renderPlain(ctx, w, h, dx, dy) {
+          const {data} = this.grass.blades, {hy, focal:F} = this;
+          const tone = (far,mid,near,n) => via3(far,mid,near,n);
+          ctx.save();
+          ctx.translate(dx,dy);
+          const soil = ctx.createLinearGradient(0,this.crestY,0,h*this.front);
+          for (const [k,c] of [[0,"#dc9c7c"],[.2,"#a0686a"],[.5,"#5d3d4f"],[.75,"#2c2136"],[1,"#2c2136"]]) soil.addColorStop(k,c);
+          ctx.fillStyle = soil;
+          ctx.beginPath();
+          for (let i=0;i<=60;i++) {
+            const x = lerp(-.13-this.slope,1.1,i/60);
+            const q = clamp((-.10-x)/this.slope,0,1);
+            ctx.lineTo(x*w, this.crestY+.66*h*q*q*(1.6-.6*q));
+          }
+          for (let i=60;i>=0;i--) {
+            const x = lerp(-.13-this.slope,1.1,i/60);
+            ctx.lineTo(x*w, h*(meadowEdge(x,this.relief)-.02));
+          }
+          ctx.fill();
+          const total = this.grass.blades.ranges[0][1]+this.grass.blades.ranges[1][1], count = 2600;
+          // Meadow first, then the short turf at its near edge
+          const [turf,tufts] = this.grass.blades.ranges[3], few = 1800;
+          for (let band=24;band>=-6;band--) for (const lit of [false,true]) {
+            const n = Math.min(1,1-band/24);
+            ctx.fillStyle = `rgb(${lit ? tone([255,222,170],[246,192,138],[186,128,112],n) : tone([206,138,110],[142,96,88],[98,68,78],n)})`;
+            ctx.beginPath();
+            const [from,to] = band<0 ? [(-band-1)*few/6,-band*few/6] : [band*count/25,(band+1)*count/25];
+            for (let i=Math.floor(from);i<to;i++) {
+              const j = 8*(band<0 ? turf+Math.floor(i*tufts/few) : Math.floor(i*total/count));
+              const x = data[j], z = data[j+1], s = F/z, long = data[j+2]*s*1.15;
+              const g = this.gust(x,z)*lerp(1,MEADOW.near,smoothstep(.22,.95,s/(h-hy)));
+              if (g>.45 !== lit) continue;
+              const rx = w*.5+x*s, ry = hy+s;
+              const u = clamp(Math.floor((rx/w+.1)/1.2*PUSH_COLS),0,PUSH_COLS-1);
+              const v = clamp(Math.floor((ry/h-.1)/1.05*PUSH_ROWS),0,PUSH_ROWS-1);
+              const px = this.push[2*(v*PUSH_COLS+u)];
+              const bend = clamp(-(data[j+4]+g*.9+.3*this.breeze)*(1-.7*Math.min(1,Math.abs(px)))+px*1.2,-1.3,1.3);
+              const tx = rx+long*Math.sin(bend)*.8, ty = ry-long*(1-.32*bend*bend), wide = long*.055, my = ry-long*.42;
+              // Pointed at both ends, so no blade shows a cut foot
+              ctx.moveTo(rx,ry);
+              ctx.quadraticCurveTo(rx-wide*1.6,my,tx,ty);
+              ctx.quadraticCurveTo(rx+wide*1.6,my,rx,ry);
+            }
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // The haze of the evening lies on the far grass
+        renderHaze(ctx, w, h, dx = 0, dy = 0, k = 1) {
+          ctx.save();
+          ctx.translate(dx,dy);
+          ctx.globalCompositeOperation = "screen";
+          ctx.globalAlpha = .34*k;
+          const x = this.sunX*w, r = Math.max(w*.36,h*.42);
+          ctx.drawImage(glowSprites.amber, x-r, this.crestY-h*.19, 2*r, h*.44);
+          ctx.restore();
+        }
+
+        render(ctx, w, h) {
+          rememberView(8,ctx);
+          this.renderFar(ctx,w,h);
+          this.renderSoil(ctx,w,h);
+          this.renderGrass(ctx,w,h);
+          this.renderHaze(ctx,w,h);
+          this.drawAir(ctx);
+        }
+      }
+
+      /* -------------------------------------------------------------------------- */
       /*  The World                                                                 */
-      /*  All eight scenes are one place: a lake in a valley, a stone lamp and pines  */
-      /*  on the left shore, the cherry tree on the right, a lotus by the near one. */
+      /*  All ten scenes are one place: a lake in a valley, a stone lamp and pines */
+      /*  on the left shore, the cherry tree on the right with a meadow behind it,  */
+      /*  a lotus by the near one.                                                  */
       /*  The camera moves between them and need not show everything at once.       */
       /*  These things are drawn here, by one function each, for every scene  */
       /*  and every transition. A scene only says how it sees them: the light, the  */
@@ -7027,6 +8256,14 @@
             "7-5": [8.5, (c,w,h,u,s) => this.shoreToRain(c,w,h,u,s)],
             "6-5": [13.0, (c, w, h, u, s) => this.descendFromChime(c, w, h, u, s)],
             "6-0": [9.0, tilt(6, 0)], "6-1": [9.0, tilt(6, 1)],
+            // Wind meadow (8): behind the tree and its chime, above the shore
+            "6-8": [8.5, (c,w,h,u,s) => this.turnToMeadow(c,w,h,u,s)],
+            "4-8": [13.0, (c,w,h,u,s) => this.turnToMeadow(c,w,h,u,s,true)],
+            // Evening flock (9): high above the tree, on the way from the chime to the meadow
+            "6-9": [10.0, (c,w,h,u,s) => this.riseToSky(c,w,h,u,s)],
+            "4-9": [13.0, (c,w,h,u,s) => this.riseToSky(c,w,h,u,s,true)],
+            "9-8": [10.0, (c,w,h,u,s) => this.skyToMeadow(c,w,h,u,s)],
+            "8-7": [11.0, (c,w,h,u,s) => this.meadowToShore(c,w,h,u,s)],
           };
         }
 
@@ -7382,6 +8619,135 @@
           rain.drawStreaks(ctx, w, h, 4.2 * weather * (1 - smoothstep(0.40, 1, u)), "236, 226, 236", 3);
         }
 
+        // Tree or chime <-> evening flock: the camera rises through the blossoms into the open sky
+        riseToSky(ctx, w, h, u, scenes, fromTree = false) {
+          const chime = scenes[6], sky = scenes[9], canopy = scenes[4];
+          const near = fromTree ? easeInOutSine(clamp(u/.60,0,1)) : 1;
+          const e = easeInOutSine(fromTree ? clamp((u-.34)/.66,0,1) : u);
+          sky.renderRise(ctx,w,h,e,chime.view(near,w,h).hyF,near,e);
+          canopy.drawPetals(ctx,false,1-smoothstep(.10,.55,e),e*h*.9,0,near);
+          sky.renderAbove(ctx,w,h,e);
+          if (e < .999) {
+            // The tree is close, so it passes faster than the sky behind it, down to its topmost blossom
+            const v = chime.view(1,w,h);
+            const top = Math.min(...canopy.tree.puffs.map(p => p.y-p.r*canopy.unit*1.6));
+            const way = h*1.04-(v.hyS+(top-v.hy)*v.s);
+            ctx.save();
+            ctx.translate(-w*.10*e,way*e);
+            chime.renderNear(ctx,w,h,near,world.mixLook(world.look(4,w),world.look(6,w),near));
+            chime.renderLights(ctx,w,h,1-smoothstep(.05,.5,e),near);
+            ctx.restore();
+          }
+          canopy.drawPetals(ctx,true,1-smoothstep(.10,.60,e),e*h*1.3,0,near);
+        }
+
+        // Evening flock <-> meadow: the camera looks down from the sky until the grass fills the picture
+        skyToMeadow(ctx, w, h, u, scenes) {
+          const sky = scenes[9], meadow = scenes[8];
+          // At the start even the tips at its far edge stay beneath the lower edge of the picture
+          const e = 1-easeInOutSine(u), dy = e*(h*(1.045-MEADOW.crest)-meadow.hy);
+          sky.renderRise(ctx,w,h,e,meadow.hy);
+          sky.renderAbove(ctx,w,h,e);
+          ctx.save();
+          ctx.translate(0,dy);
+          rememberView(8,ctx);
+          if (u > 0) meadow.renderSoil(ctx,w,h);
+          ctx.restore();
+          if (u > 0) meadow.renderGrass(ctx,w,h,0,dy);
+          meadow.renderHaze(ctx,w,h,0,dy,1-smoothstep(.1,.8,e));
+          ctx.save();
+          ctx.translate(0,dy);
+          meadow.drawAir(ctx,1-smoothstep(.05,.6,e));
+          ctx.restore();
+        }
+
+        // Chime <-> meadow: the grass lies behind the tree, but below the frame. The camera moves a little to
+        // the right, so that tree and reeds pass by in front, rises and looks down until it comes into view.
+        // It may start as far back as the view of the whole tree (near 0) and passes the chime on its way
+        turnToMeadow(ctx, w, h, u, scenes, fromTree = false) {
+          const chime = scenes[6], meadow = scenes[8], canopy = scenes[4];
+          const near = fromTree ? easeInOutSine(clamp(u/.62,0,1)) : 1;
+          const p = fromTree ? clamp((u-.36)/.64,0,1) : u;
+          const side = easeInOutSine(clamp(p/.88,0,1));
+          const tilt = easeInOutSine(clamp((p-.14)/.86,0,1));
+          const start = chime.view(near,w,h).hyF;
+          const up = tilt*(meadow.hy-start);
+          const v = chime.view(1,w,h), bank = canopy.meadow;
+          if (bank.w !== w || bank.h !== h) bank.sow(w,h);
+          // What stands close to the camera passes faster than the meadow behind it
+          const way = Math.max(w*1.15, w*.5+(bank.right-w*.5-v.tau)*v.s+w*.04);
+
+          ctx.save();
+          ctx.translate(0,up);
+          chime.renderBase(ctx,w,h,near,false,near,0,side);
+          canopy.drawPetals(ctx,false,1-smoothstep(.08,.60,p),0,-side*way*.55,near);
+          ctx.restore();
+
+          // At the start even the tips at its far edge stay beneath the lower edge of the picture
+          const below = h*(1.045-MEADOW.crest)-start;
+          const dx = w*.34*(1-side), dy = below*(1-tilt)+up-(meadow.hy-start);
+          ctx.save();
+          ctx.translate(dx,dy);
+          rememberView(8,ctx);
+          ctx.restore();
+          ctx.save();
+          if (near < .999) chime.aboveBank(ctx,w,h,near,-side*way,up);
+          if (p > 0) meadow.renderGrass(ctx,w,h,dx,dy);
+          ctx.restore();
+          meadow.renderHaze(ctx,w,h,0,dy,smoothstep(.3,1,p));
+
+          if (side < .999) {
+            ctx.save();
+            ctx.translate(-side*way,up);
+            chime.renderNear(ctx,w,h,near,world.mixLook(world.look(4,w),world.look(6,w),near));
+            chime.renderLights(ctx,w,h,1-smoothstep(.05,.5,p),near);
+            ctx.restore();
+          }
+          canopy.drawPetals(ctx,true,1-smoothstep(.08,.60,p),up,-side*way*.55,near);
+          ctx.save();
+          ctx.translate(dx*.5,dy);
+          meadow.drawAir(ctx,smoothstep(.34,.96,p));
+          ctx.restore();
+        }
+
+        // Meadow <-> shore: grass, sand and water are one piece of ground, and the camera moves straight
+        // down over it. The wind blows on all the way
+        meadowToShore(ctx, w, h, u, scenes) {
+          const meadow = scenes[8], shore = scenes[7];
+          const way = meadow.way*h, up = -easeInOutSine(u)*way;
+          ctx.save();
+          ctx.translate(0,up);
+          if (meadow.crestY+h*.08+up > 0) meadow.renderFar(ctx,w,h);
+          meadow.renderSoil(ctx,w,h);
+          rememberView(8,ctx);
+          const grass = c => {
+            c.save();
+            // The shore calls this from its own place on the canvas
+            c.setTransform(c.canvas.width/w,0,0,c.canvas.height/h,0,0);
+            meadow.renderGrass(c,w,h,0,up);
+            c.restore();
+          };
+          ctx.restore();
+          grass(ctx);
+          if (h*(MEADOW.edge-.20)+up < h) {
+            ctx.save();
+            // Above this line the grass covers everything
+            ctx.beginPath();
+            ctx.rect(0,Math.max(0,h*(MEADOW.edge-.20)+up),w,h*2);
+            ctx.clip();
+            ctx.translate(0,way+up);
+            shore.turf = c => { meadow.drawSand(c,w,h); grass(c); };
+            shore.render(ctx,w,h);
+            shore.turf = null;
+            ctx.restore();
+          }
+          meadow.renderHaze(ctx,w,h,0,up);
+          ctx.save();
+          ctx.translate(0,up);
+          meadow.drawAir(ctx,1-smoothstep(.12,.5,u));
+          ctx.restore();
+        }
+
         // The camera glides out across one plane of water. As the viewing angle
         // lowers, distances along that plane shorten and the rings flatten.
         shoreToRain(ctx,w,h,u,scenes) {
@@ -7664,7 +9030,7 @@
           canopy.drawPetals(ctx, true, smoothstep(0.20, 0.55, u), 0, dx);
         }
 
-        // Camera move 4, pan: rain water (VIII) and near shore (I, II) lie on one long sheet of
+        // Camera move 4, pan: rain water (X) and near shore (I, II) lie on one long sheet of
         // water, a short stretch apart. The camera slides down along it, nothing else happens
         travel(ctx, w, h, u, scenes, a, b) {
           const way = 1.24;
@@ -7735,14 +9101,16 @@
         new SpringRainScene(),
         new WindChimeScene(),
         new FireflyShoreScene(),
+        new WindMeadowScene(),
+        new EveningFlockScene(),
       ];
       // The order in which the day is told. Scenes keep their number, only the sequence lives here
-      const ORDER = [0, 1, 2, 3, 4, 6, 7, 5];
-      ORDER.forEach((id, i) => { scenes[id].numeral = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"][i]; });
+      const ORDER = [0, 1, 2, 3, 4, 6, 9, 8, 7, 5];
+      ORDER.forEach((id, i) => { scenes[id].numeral = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"][i]; });
       const stepFrom = (id, d) => ORDER[(ORDER.indexOf(id) + d + ORDER.length) % ORDER.length];
       const world = new World();
       world.scenes = scenes;
-      const busMap = [0, 2, 1, 3, 4, 5, 4, 6]; // the chime shares the tree's morning air
+      const busMap = [0, 2, 1, 3, 4, 5, 4, 6, 7, 4]; // the chime shares the tree's morning air
 
       const audio = new AmbientAudio();
       const morpher = new SceneMorpher();
@@ -7754,7 +9122,7 @@
       let height = 1;
       let lastDpr = 0;
       let lastProgress = -1, lastShown = -1;
-      let lastSurfTime = -1;
+      let lastSurfTime = -1, lastGrassTime = -1;
       const touchScreen = window.matchMedia("(any-pointer: coarse)");
       let needsResize = true;
 
@@ -7979,6 +9347,8 @@
           scenes[7].dents.length = 0;
           scenes[7].landingRipples.list.length = 0;
         }
+        // The first birds over the meadow follow right after the great flock
+        if (tr.from === 9 && activeIdx === 8) scenes[8].flockWait = Math.min(scenes[8].flockWait,1);
         if (tr.from === 2 && activeIdx === 3 && (next === null || next === 3)) {
           scenes[3].shootTimer = 0.35;
         }
@@ -8010,7 +9380,7 @@
       function tuneResolution(ms) {
         if (nativeResolution) return;
         // A heavy pan should not set the resolution of the quiet scene after it.
-        const key = tr ? 8+tr.a*8+tr.b : activeIdx;
+        const key = tr ? (1+tr.a)*scenes.length+tr.b : activeIdx;
         if (sampleKey!==key || !lastTime || needsResize) {
           sampleTime=sampleFrames=stableWindows=slowWindows=0;
           if (key!==sampleKey) {
@@ -8179,6 +9549,13 @@
             const beach=localPoint(7,x,y);
             const drops=localPoint(5,x,y);
             if (beach.y<height*scenes[7].tide(beach.x/width) || drops.y<0) idx=7;
+          } else if (b===8 && views.has(8)) {
+            // While the camera turns, reeds and tree still cover part of the grass
+            const p=localPoint(8,x,y);
+            idx=p.x>=0 && p.y>=scenes[8].crestY ? 8 : a;
+          } else if (a===8 && b===7 && views.has(7)) {
+            const p=localPoint(8,x,y);
+            idx=p.y>height*meadowEdge(p.x/width,scenes[8].relief) ? 7 : 8;
           } else if (a===6 && (b===5 || b===7)) {
             idx=localPoint(b,x,y).y>=0 && views.has(b) ? b : a;
           } else if ([2,3,4,6].includes(a) && [0,1,5].includes(b) && views.has(b)) {
@@ -8224,6 +9601,16 @@
       canvas.addEventListener("pointermove", e => {
         if (!stroke || stroke.id!==e.pointerId) return;
         if (stroke.wind && !scenes[4].openSky(e.clientX,e.clientY)) stroke.wind=null;
+        if (journey().shown===8) {
+          const from=localPoint(8,stroke.x,stroke.y), to=localPoint(8,e.clientX,e.clientY);
+          scenes[8].drag(from.x,from.y,to.x,to.y);
+          if (stroke.grass) stroke.grass=to.y>=scenes[8].crestY ? to : null;
+        }
+        if (journey().shown===9) {
+          const from=localPoint(9,stroke.x,stroke.y), to=localPoint(9,e.clientX,e.clientY);
+          scenes[9].drag(from.x,from.y,to.x,to.y);
+          if (stroke.sky) stroke.sky=to;
+        }
         const dx=e.clientX-stroke.x;
         const steps=Math.min(12,Math.ceil(Math.abs(dx)/8)||1);
         for (let i=1;i<=steps;i++) {
@@ -8245,7 +9632,10 @@
           return;
         }
         const sky=touchPicture(e.clientX,e.clientY);
-        stroke={x:e.clientX,y:e.clientY,id:e.pointerId,wind:sky ? {pairs:0} : null};
+        // As long as the finger rests on the grass, it stays pressed down
+        const grass=!tr && activeIdx===8 && e.clientY>=scenes[8].crestY ? {x:e.clientX,y:e.clientY} : null;
+        stroke={x:e.clientX,y:e.clientY,id:e.pointerId,wind:sky ? {pairs:0} : null,grass,
+          sky:!tr && activeIdx===9 ? {x:e.clientX,y:e.clientY} : null};
         scenes[6].last=-1;
         collapseControls();
       });
@@ -8283,8 +9673,8 @@
           toggleQuality();
         } else if (e.key === "f" || e.key === "F") {
           toggleFullscreen();
-        } else if (e.key >= "1" && e.key <= String(scenes.length)) {
-          goToScene(ORDER[parseInt(e.key, 10) - 1]);
+        } else if (/^[0-9]$/.test(e.key)) {
+          goToScene(ORDER[(parseInt(e.key, 10) + 9) % 10]); // 0 is the tenth scene
         } else if (e.key === "Escape" && pseudoFullscreen) {
           pseudoFullscreen = false;
           updateFullscreenUI();
@@ -8364,6 +9754,23 @@
           audio.surfPan?.pan.setTargetAtTime(.25*Math.sin(scenes[7].phase()-.8),now,.28);
           audio.surf.freq.setTargetAtTime(340 + 780*wash, now, .22);
           audio.surf.gain.setTargetAtTime(.052 + .12*wash, now, .43);
+        }
+
+        if (audio.running && audio.grass && live.has(8) && !audio.muted &&
+            audio.ctx.currentTime - lastGrassTime >= .08) {
+          const now = lastGrassTime = audio.ctx.currentTime;
+          const m = scenes[8], y = height*.62;
+          const [left,middle,right] = [.15,.5,.85].map(x => m.gustAt(x*width,y));
+          const g = (left+middle+right)/3+.5*m.breeze;
+          // Long time constants: the wind breathes in and out, it never hisses up suddenly
+          const {air,rustle,whistle} = audio.grass;
+          air.gain.setTargetAtTime(.36+.40*g, now, .9);
+          rustle.gain.setTargetAtTime(.115+.29*g, now, .7);
+          rustle.freq[0].setTargetAtTime(1050+550*g, now, .9);
+          whistle.gain.setTargetAtTime(.50*g*g, now, 1.1);
+          const pitch = 560+170*g+45*Math.sin(m.time*.23);
+          for (const f of whistle.freq) f.setTargetAtTime(pitch, now, 1.4);
+          audio.grassPan?.pan.setTargetAtTime(.40*(right-left), now, .90);
         }
 
         if (tr) {
@@ -8449,6 +9856,8 @@
         () => { scenes[5].shore ||= scenes[5].buildShore(); },
         () => scenes[4].prepareArt(),
         () => scenes[7].prepareSand(),
+        () => scenes[8].sow(),
+        () => scenes[9].prepare(),
       ];
       function warmNext() {
         if (!warmups.length) return;
