@@ -6798,7 +6798,7 @@
       /*  the front a wide veil, seen from the side a dark cord.                    */
       /*  Positions are in units of the screen height, with the origin in its middle */
       /* -------------------------------------------------------------------------- */
-      const FLOCK = { horizon: .905, near: .055, speed: .20, tempo: .66 };
+      const FLOCK = { horizon: .905, near: .055, speed: .20, tempo: .50 };
 
       class EveningFlockScene {
         constructor() {
@@ -6821,8 +6821,11 @@
           this.w = Math.max(1, w);
           this.h = Math.max(1, h);
           this.wide = clamp(w/h*.5-.16, .10, .60); // how far the course swings to the sides
-          this.tall = lerp(.21,.165,smoothstep(.6,1.4,w/h));
-          const count = Math.round(clamp(1050+900*w/h, 1500, 2600));
+          this.tall = lerp(.235,.165,smoothstep(.6,1.4,w/h));
+          this.span = lerp(.66,1.02,smoothstep(.5,1.6,w/h));  // length of the flock
+          this.broad = lerp(.70,1,smoothstep(.5,1.4,w/h));    // and how wide its sheet may grow
+          this.retrace();
+          const count = Math.round(clamp(1300+1200*w/h, 1900, 3400));
           if (count !== this.count) this.gather(count);
           this.sheet = null;
         }
@@ -6855,6 +6858,20 @@
           for (let i=0;i<240;i++) this.fly(1/30);
         }
 
+        // Lay the trail the flock would have flown so far
+        retrace() {
+          this.trail.length = 0;
+          for (let t=this.time-40;t<=this.time;t+=.1) this.mark(t);
+        }
+
+        // One more point of the trail, with the way flown up to it
+        mark(t) {
+          const c = this.course(t), last = this.trail.at(-1);
+          const x = c[0]+this.off[0], y = c[1]+this.off[1], z = c[2];
+          const way = last ? last[4]+Math.hypot(x-last[1],y-last[2],z-last[3]) : 0;
+          this.trail.push([t,x,y,z,way]);
+        }
+
         // The flock's own winding course
         course(t) {
           return [
@@ -6878,21 +6895,17 @@
             this.offVel[k] += dt*(3.4*(want[k]-this.off[k])-3.1*this.offVel[k]);
             this.off[k] += dt*this.offVel[k];
           }
-          this.trail.push([t, own[0]+this.off[0], own[1]+this.off[1], own[2]]);
-          while (this.trail.length > 2 && this.trail[1][0] < t-9) this.trail.shift();
+          this.mark(t);
+          while (this.trail.length > 2 && this.trail.at(-1)[4]-this.trail[1][4] > 1.6) this.trail.shift();
         }
 
-        // The place of the head at an earlier time
-        past(at, out) {
-          const T = this.trail;
-          if (at <= T[0][0]) {
-            const c = this.course(at);
-            out[0] = c[0]+T[0][1]-this.course(T[0][0])[0]; out[1] = c[1]+T[0][2]-this.course(T[0][0])[1]; out[2] = c[2];
-            return out;
-          }
+        // The place on the trail that lies this far behind the head. Measured along the way and not in
+        // time, so the birds behind never catch up with the head when it slows down in a turn.
+        behind(far, out) {
+          const T = this.trail, at = Math.max(T[0][4],T.at(-1)[4]-far);
           let lo = 0, hi = T.length-1;
-          while (hi-lo > 1) { const m = (lo+hi)>>1; if (T[m][0] <= at) lo = m; else hi = m; }
-          const k = clamp((at-T[lo][0])/(T[hi][0]-T[lo][0] || 1),0,1);
+          while (hi-lo > 1) { const m = (lo+hi)>>1; if (T[m][4] <= at) lo = m; else hi = m; }
+          const k = clamp((at-T[lo][4])/(T[hi][4]-T[lo][4] || 1),0,1);
           for (let j=0;j<3;j++) out[j] = lerp(T[lo][j+1],T[hi][j+1],k);
           return out;
         }
@@ -6913,22 +6926,28 @@
           // The sheet from head to tail: place, velocity, the direction it is wide in, the direction it
           // is thin in, its width, thickness and curl
           const N = 32, line = this.line ||= Array.from({length:N+1}, () => new Float32Array(15));
-          const length = 3.9+1.9*Math.sin(t*.17+.5)+.7*Math.sin(t*.39); // seconds between head and tail
+          const length = this.span*(.86+.20*Math.sin(t*.17+.5)+.08*Math.sin(t*.39));
+          const head = this.trail.at(-1), past = this.trail[Math.max(0,this.trail.length-12)];
+          const speed = Math.max(.09,(head[4]-past[4])/Math.max(.01,head[0]-past[0]));
           const roll = t*.23+.9*Math.sin(t*.31), twist = 2.3*Math.sin(t*.16+1)+1.1*Math.sin(t*.27);
           const A3 = [0,0,0], B3 = [0,0,0];
           line.forEach((l,j) => {
-            const s = j/N, at = t-.12-s*length;
-            this.past(at,A3); this.past(at+.12,B3);
-            const vx = (B3[0]-A3[0])/.12, vy = (B3[1]-A3[1])/.12, vz = (B3[2]-A3[2])/.12;
+            const s = j/N, far = .05+s*length;
+            this.behind(far+.025,A3); this.behind(far-.025,B3);
+            const go = speed/(Math.hypot(B3[0]-A3[0],B3[1]-A3[1],B3[2]-A3[2])+1e-4);
+            const vx = (B3[0]-A3[0])*go, vy = (B3[1]-A3[1])*go, vz = (B3[2]-A3[2])*go;
             const n = Math.hypot(vx,vy)+1e-4, ax = -vy/n, ay = vx/n;
             // Turn the sheet about the direction of flight, a little further at every step
             const phi = roll+twist*s, c = Math.cos(phi), q = Math.sin(phi);
             const bulb = Math.exp(-(((s-.30-.12*Math.sin(t*.21))/.17)**2)), second = Math.exp(-(((s-.74-.10*Math.sin(t*.26+2))/.15)**2));
-            const wide = .028+(.105+.045*Math.sin(t*.33))*bulb+(.075+.055*Math.sin(t*.24+1.4))*second;
+            const wide = this.broad*(.050+(.140+.050*Math.sin(t*.33))*bulb+(.105+.065*Math.sin(t*.24+1.4))*second);
             l.set([A3[0],A3[1],A3[2], vx,vy,vz, ax*c,ay*c,q*.75, -ax*q,-ay*q,c*.75,
-              wide*Math.min(1,Math.sin(Math.PI*clamp(s*.97+.02,0,1))*2.2+.12), .013+.10*wide,
+              wide*Math.min(1,Math.sin(Math.PI*clamp(s*.97+.02,0,1))*2.2+.12), .020+.17*wide,
               (.55+.45*Math.sin(t*.29+s*2))*Math.sin(t*.19+s*3.5)]);
           });
+          // Share the birds out by the width of the sheet, so that narrow places do not turn into knots
+          const share = this.share ||= new Float32Array(N+1);
+          for (let j=1;j<=N;j++) share[j] = share[j-1]+.018+(line[j-1][12]+line[j][12])*.5;
           // Now and then a part of the flock leaves in a wide arc and comes back
           const split = .20*smoothstep(.45,.95,Math.sin(t*.115+.8)), away = t*.13;
           this.turnOf ^= 1;
@@ -6950,22 +6969,25 @@
                 n++;
                 mx += dx; my += dy; mz += dz;
                 vx += v[k]; vy += v[k+1]; vz += v[k+2];
-                const room = .022;
+                const room = .027;
                 if (d2 < room*room) { const f = 1/(d2+1e-5)*room; sx -= dx*f; sy -= dy*f; sz -= dz*f; }
                 if (n >= 16) break search;
               }
             }
             let gx=0, gy=0, gz=0;
             if (n) {
-              gx = 1.2*(vx/n-v[q])+.7*mx/n+.030*sx;
-              gy = 1.2*(vy/n-v[q+1])+.7*my/n+.030*sy;
-              gz = 1.2*(vz/n-v[q+2])+.7*mz/n+.030*sz;
+              gx = 1.2*(vx/n-v[q])+.25*mx/n+.050*sx;
+              gy = 1.2*(vy/n-v[q+1])+.25*my/n+.050*sy;
+              gz = 1.2*(vz/n-v[q+2])+.25*mz/n+.050*sz;
             }
             // Every bird keeps roughly to one place on the sheet and drifts along it over time. Close to
             // that place it is free. Waves of density run from the head to the tail.
             const r = Math.abs(((this.place[i]+t*.009*(i%2 ? 1 : -1)+100)%1)*2-1);
-            const s = Math.acos(1-2*r)/Math.PI; // fewer birds toward both ends, so they thin out
-            const slip = clamp(s+.028*Math.sin(s*19-t*2.1),0,1)*N;
+            const mark = r*share[N];
+            let lo = 0, hi = N;
+            while (hi-lo > 1) { const m = (lo+hi)>>1; if (share[m] <= mark) lo = m; else hi = m; }
+            const s = (lo+(mark-share[lo])/(share[hi]-share[lo]))/N;
+            const slip = clamp(s+.020*Math.sin(s*19-t*2.1),0,1)*N;
             const j = Math.min(N-1,Math.floor(slip)), k = slip-j, A = line[j], B = line[j+1];
             const L = m => A[m]+(B[m]-A[m])*k;
             const u = this.across[i], W = L(12), out = u*W, off = this.aside[i]*L(13)+L(14)*W*(u*u-.33);
@@ -6983,11 +7005,12 @@
             gy -= 4*(Math.max(0,y-.16)+Math.min(0,y+.34));
             gz -= 3*z*Math.max(0,Math.abs(z)-.20);
             for (const s of this.scares) {
-              const dx = x-s.x, dy = y-s.y, d = Math.hypot(dx,dy)+.01;
-              const f = 1.15*s.power*Math.exp(-((d/.07)**2))*Math.exp(-s.t*3.4);
+              const seen = 1/(1.05+z*2); // the touch meets what is seen at that place, near or far
+              const dx = x*seen-s.x, dy = y*seen-s.y, d = Math.hypot(dx,dy)+.01;
+              const f = 5*s.power*Math.exp(-((d/.07)**2))*Math.exp(-s.t*3.4);
               gx += f*dx/d; gy += f*dy/d; gz += f*.5*Math.sin(i);
             }
-            const g = Math.hypot(gx,gy,gz), most = this.scares.length ? 2.6 : 2.2;
+            const g = Math.hypot(gx,gy,gz), most = this.scares.length ? 4 : 2.2;
             const cut = g>most ? most/g : 1;
             a[q] = gx*cut; a[q+1] = gy*cut; a[q+2] = gz*cut;
           }
@@ -7022,7 +7045,7 @@
           const {p, w, h} = this;
           let n = 0;
           for (let i=0;i<this.count;i+=2) {
-            const depth = 1/(1.05+p[3*i+2]*1.5);
+            const depth = 1/(1.05+p[3*i+2]*2);
             if (Math.hypot(w*.5+p[3*i]*h*depth-x, h*(.5+p[3*i+1]*depth)-y) < h*.035) n += 2;
           }
           return n;
@@ -7069,15 +7092,26 @@
           const {p, w, h, cell} = this, base = c.getTransform();
           c.save();
           c.globalAlpha *= alpha;
+          const tilted = [];
           for (let i=0;i<this.count;i++) {
-            const q = 3*i, depth = 1/(1.05+p[q+2]*1.5);
+            const q = 3*i, depth = 1/(1.05+p[q+2]*2);
             const x = w*.5+p[q]*h*depth, y = h*(.5+p[q+1]*depth);
             // Turning birds show more of their wings, so waves of shade run through the flock
             const r = h*.0070*depth*(.80+.55*Math.abs(this.bank[i]));
             if (x<-r || x>w+r || y<-h || y>h*2) continue;
             const row = p[q+2]<-.05 ? 0 : p[q+2]<.07 ? 1 : 2;
             const beat = Math.floor(this.beat[i]/TAU*12)%12;
-            const turn = this.bank[i]*.75, cos = Math.cos(turn)*2*r/cell, sin = Math.sin(turn)*2*r/cell;
+            const turn = this.bank[i]*.75;
+            if (Math.abs(turn) < .16) {
+              // Level birds need no transform of their own
+              c.drawImage(this.sheet, beat*cell,row*cell,cell,cell, x-r,y-r,2*r,2*r);
+              continue;
+            }
+            tilted.push(x,y,r,row,beat,turn);
+          }
+          for (let k=0;k<tilted.length;k+=6) {
+            const x = tilted[k], y = tilted[k+1], r = tilted[k+2], row = tilted[k+3], beat = tilted[k+4], turn = tilted[k+5];
+            const cos = Math.cos(turn)*2*r/cell, sin = Math.sin(turn)*2*r/cell;
             c.setTransform(base.a*cos, base.d*sin, -base.a*sin, base.d*cos, base.a*x+base.e, base.d*y+base.f);
             c.drawImage(this.sheet, beat*cell,row*cell,cell,cell, -cell/2,-cell/2,cell,cell);
           }
