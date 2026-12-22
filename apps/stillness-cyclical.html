@@ -685,14 +685,29 @@
       // Light on water as a stack of soft horizontal dashes, as in a woodblock print
       const mix3 = (a, b, t) => a.map((v, i) => Math.round(lerp(v, b[i], t))); // a colour between two others
       const via3 = (a, m, b, t) => (t < 0.5 ? mix3(a, m, t * 2) : mix3(m, b, t * 2 - 1)); // from a over m to b
-      function drawDashes(ctx, x, y0, y1, halfWidth, rgb, alpha, time, rows, seed) {
-        for (let i = 0; i < rows; i++) {
-          const t = (i + 0.5) / rows;
+      // Every light on the lake lies on the same waves. Row n has one fixed place below the
+      // horizon, and the rows widen toward the viewer. A light only decides which rows it
+      // catches, so lamp, lanterns, stars and sun always agree in spacing, thickness and sway.
+      const WAVE = { reach: 0.20, growth: 0.035 };
+      const waveDepth = (n) => WAVE.reach * (Math.exp(WAVE.growth * n) - 1); // share of the height below the horizon
+      const waveRow = (depth) => Math.log(1 + Math.max(0, depth) / WAVE.reach) / WAVE.growth;
+      const wavePitch = (depth) => (WAVE.reach + depth) * WAVE.growth;
+      const waveSway = (n) => Math.sin(world.scenes[4].time * 0.8 + n * 0.75); // the tree's clock never stops
+
+      // hy: the horizon · from, to: the lit stretch below it, as shares of the height
+      function drawDashes(ctx, x, hy, h, from, to, halfWidth, rgb, alpha, seed = 0) {
+        if (alpha < 0.004 || to <= from) return;
+        const time = world.scenes[4].time;
+        const last = waveRow(to);
+        for (let n = Math.ceil(waveRow(from)); n <= last; n++) {
+          const depth = waveDepth(n);
+          const t = clamp((depth - from) / (to - from), 0, 1);
           const env = Math.pow(Math.sin(Math.PI * Math.pow(t, 0.8)), 0.8);
-          const rw = Math.max(1, halfWidth * env * (0.78 + 0.22 * Math.sin(i * 2.7 + seed + time * 0.5)));
-          const cx = x + Math.sin(time * 0.8 + i * 0.75 + seed) * halfWidth * 0.16;
-          const y = y0 + t * (y1 - y0);
-          const th = ((y1 - y0) / rows) * 0.26;
+          if (!(env > 0.02)) continue;
+          const rw = Math.max(1, halfWidth * env * (0.78 + 0.22 * Math.sin(n * 2.7 + seed + time * 0.5)));
+          const cx = x + waveSway(n) * halfWidth * 0.16;
+          const y = hy + depth * h;
+          const th = Math.min(wavePitch(depth) * h * 0.26, rw * 0.24);
           ctx.fillStyle = `rgba(${rgb}, ${(alpha * env * (1 - t * 0.35)).toFixed(3)})`;
           ctx.beginPath(); // a lens: thick in the middle, pointed at both ends
           ctx.moveTo(cx - rw, y);
@@ -3157,6 +3172,11 @@
           ctx.translate(0, cam * h);
           horizonY = h * HZ;
           drawValley(ctx, w, h, DUSK_HILLS.map((c) => `rgb(${c})`), turn);
+          // Mist resting on the far shore, warmed by the dusk
+          ctx.save();
+          ctx.globalAlpha = 0.20;
+          ctx.drawImage(glowSprites.rose, -w * 0.35, horizonY - h * 0.050, w * 1.7, h * 0.080);
+          ctx.restore();
 
           const water = ctx.createLinearGradient(0, horizonY, 0, h);
           water.addColorStop(0.0, "#5a3f45");
@@ -3166,22 +3186,30 @@
           ctx.fillStyle = water;
           ctx.fillRect(0, horizonY, w, h * 1.4); // taller than the frame, for the camera tilt
 
-          // Slow horizontal glints, denser near the horizon
+          // Slow horizontal glints on the rows of the waves, denser near the horizon
           ctx.save();
           ctx.beginPath();
           ctx.rect(0, horizonY, w, h - horizonY);
           ctx.clip();
           ctx.globalCompositeOperation = "screen";
-          ctx.globalAlpha = 0.16;
-          ctx.drawImage(glowSprites.amber, w * 0.12, horizonY - h * 0.10, w * 0.76, h * 0.34);
-          for (let i = 0; i < 26; i++) {
-            const d = Math.pow((i + 0.5) / 26, 1.7);
-            const y = horizonY + 3 + d * (h - horizonY);
-            const x = w * (0.5 + 0.46 * Math.sin(i * 2.4 + this.time * 0.05 * (i % 2 ? 1 : -1)));
-            const rw = w * (0.05 + 0.10 * d);
-            ctx.globalAlpha = 0.11 * (0.55 + 0.45 * Math.sin(this.time * 0.7 + i * 1.9)) * (1 - d * 0.6);
-            ctx.drawImage(glowSprites.ivory, x - rw, y - 1.5 - d * 2, rw * 2, 3 + d * 4);
+          // The last light of the sky lies along the far shore
+          ctx.globalAlpha = 0.34;
+          ctx.drawImage(glowSprites.amber, -w * 0.10, horizonY - h * 0.15, w * 1.2, h * 0.30);
+          for (let n = 1; n < 22; n++) {
+            const depth = waveDepth(n), d = depth / (1 - HZ);
+            const x = w * (0.5 + 0.50 * Math.sin(n * 2.4 + this.time * 0.05 * (n % 2 ? 1 : -1))) + waveSway(n) * 4;
+            const rw = w * (0.040 + 0.08 * d) * (0.8 + 0.4 * Math.sin(n * 5.1));
+            const half = wavePitch(depth) * h * 0.20;
+            ctx.globalAlpha = 0.20 * (0.55 + 0.45 * Math.sin(this.time * 0.7 + n * 1.9)) * (1 - d * 0.65);
+            ctx.drawImage(glowSprites.ivory, x - rw, horizonY + depth * h - half, rw * 2, half * 2);
           }
+          // The moon's path, faint and cool beside the lanterns
+          const moonlight = 1 - smoothstep(0, 0.45, moonTravel);
+          ctx.globalAlpha = 0.10 * moonlight;
+          ctx.drawImage(glowSprites.ivory, mx - mr * 4, horizonY - h * 0.05, mr * 8, h * 0.27);
+          ctx.globalCompositeOperation = "source-over";
+          ctx.globalAlpha = 1;
+          drawDashes(ctx, mx, horizonY, h, 0.004, 0.21, mr * 1.05, "240, 224, 204", 0.18 * moonlight, 1.3);
           ctx.restore();
           rememberView("lanternLake",ctx);
           this.water.render(ctx, "255, 214, 160");
@@ -3287,20 +3315,25 @@
           ctx.restore();
         }
 
-        drawWaterLantern(ctx, wl, lx, ly, sz, alpha, refl = 1) {
+        // The lake mirrors a lantern as far below the horizon as it hangs above it, so the light
+        // slides toward the viewer and thins out as the lantern climbs
+        mirrorSkyLantern(ctx, l, x, y, size, alpha, hy = this.h * HZ) {
+          const rise = Math.max(0, hy - y) / this.h;
+          const shine = smoothstep(0, .55, l.age) * lerp(.55, .26, smoothstep(0, .12, rise)) * (1 - smoothstep(.16, .52, rise));
+          if (shine * alpha < .004) return;
+          const bank = clamp(1 - x / world.shoreWidth(this.w), 0, 1); // the shore hides the first rows
+          const from = Math.max(rise * .22, bank && .010 + .034 * bank);
+          drawDashes(ctx, x, hy, this.h, from, Math.max(from + .03, .050 + .26 * rise), Math.max(4, size * .46),
+            "255, 195, 106", shine * alpha, l.phase);
+        }
+
+        drawWaterLantern(ctx, wl, lx, ly, sz, alpha, refl = 1, hy = this.h * HZ) {
           if (alpha <= 0.004) return;
           const flick = 0.86 + 0.14 * Math.sin(this.time * 3.8 + wl.phase * 2.1);
           ctx.save();
           ctx.globalAlpha = alpha;
-          for (let s = 1; s <= 6; s++) {
-            const ry = ly + s * sz * 0.52;
-            const rw = sz * (0.80 - s * 0.085);
-            const shift = Math.sin(this.time * 1.4 + wl.phase + s * 0.9) * sz * 0.22;
-            ctx.fillStyle = `rgba(248, 178, 92, ${((0.30 - s * 0.040) * flick * refl).toFixed(3)})`;
-            ctx.beginPath();
-            ctx.ellipse(lx + shift, ry, Math.max(1.8, rw), Math.max(1, sz * 0.13), 0, 0, TAU);
-            ctx.fill();
-          }
+          const foot = (ly + sz * 0.22 - hy) / this.h;
+          drawDashes(ctx, lx, hy, this.h, foot, foot + 0.034 + sz * 2.3 / this.h, sz * 0.74, "250, 184, 100", 0.58 * flick * refl, wl.phase);
           ctx.save();
           ctx.globalCompositeOperation = "screen";
           ctx.globalAlpha = 0.56 * flick * alpha;
@@ -3308,26 +3341,46 @@
           ctx.drawImage(glowSprites.amber, lx - gr, ly - gr * 0.8, gr * 2, gr * 1.8);
           ctx.restore();
 
-          ctx.fillStyle = "#2a1c1b";
+          // A tray of dark wood carries the paper shade, which narrows a little toward the top
+          const tray = ly + sz * 0.27;
+          ctx.fillStyle = "#1d1420";
           ctx.beginPath();
-          ctx.ellipse(lx, ly + sz * 0.28, sz * 0.72, sz * 0.22, 0, 0, TAU);
+          ctx.moveTo(lx - sz * 0.66, tray - sz * 0.05);
+          ctx.lineTo(lx + sz * 0.66, tray - sz * 0.05);
+          ctx.quadraticCurveTo(lx + sz * 0.56, tray + sz * 0.17, lx + sz * 0.34, tray + sz * 0.18);
+          ctx.lineTo(lx - sz * 0.34, tray + sz * 0.18);
+          ctx.quadraticCurveTo(lx - sz * 0.56, tray + sz * 0.17, lx - sz * 0.66, tray - sz * 0.05);
           ctx.fill();
+          ctx.fillStyle = "#8a4f35"; // its rim catches the light
+          ctx.fillRect(lx - sz * 0.66, tray - sz * 0.085, sz * 1.32, Math.max(0.7, sz * 0.07));
 
-          const lg = ctx.createLinearGradient(lx, ly - sz * 0.44, lx, ly + sz * 0.30);
-          lg.addColorStop(0.0, "#f4b866");
-          lg.addColorStop(0.6, "#ffe4a6");
-          lg.addColorStop(1.0, "#fff4d2");
+          const top = ly - sz * 0.62, base = tray - sz * 0.08;
+          const lg = ctx.createLinearGradient(lx, top, lx, base);
+          lg.addColorStop(0.0, "#e58f47");
+          lg.addColorStop(0.45, "#f9c878");
+          lg.addColorStop(1.0, "#fff1c8");
           ctx.fillStyle = lg;
-          traceRoundRect(ctx, lx - sz * 0.36, ly - sz * 0.44, sz * 0.72, sz * 0.72, sz * 0.12);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(122, 66, 38, 0.42)";
-          ctx.lineWidth = Math.max(0.6, sz * 0.05);
           ctx.beginPath();
-          ctx.moveTo(lx, ly - sz * 0.44);
-          ctx.lineTo(lx, ly + sz * 0.26);
-          ctx.moveTo(lx - sz * 0.36, ly - sz * 0.08);
-          ctx.lineTo(lx + sz * 0.36, ly - sz * 0.08);
+          ctx.moveTo(lx - sz * 0.33, top);
+          ctx.lineTo(lx + sz * 0.33, top);
+          ctx.quadraticCurveTo(lx + sz * 0.45, ly - sz * 0.10, lx + sz * 0.40, base);
+          ctx.lineTo(lx - sz * 0.40, base);
+          ctx.quadraticCurveTo(lx - sz * 0.45, ly - sz * 0.10, lx - sz * 0.33, top);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(122, 60, 34, 0.40)";
+          ctx.lineWidth = Math.max(0.5, sz * 0.04);
+          ctx.beginPath();
+          for (const side of [-1, 1]) {
+            ctx.moveTo(lx + side * sz * 0.12, top);
+            ctx.quadraticCurveTo(lx + side * sz * 0.17, ly - sz * 0.10, lx + side * sz * 0.15, base);
+          }
           ctx.stroke();
+          ctx.fillStyle = "#4a2a26";
+          ctx.fillRect(lx - sz * 0.36, top - sz * 0.05, sz * 0.72, Math.max(0.8, sz * 0.08));
+          ctx.fillStyle = "rgba(255, 252, 232, 0.92)"; // the same flame as in the sky lanterns
+          ctx.beginPath();
+          ctx.ellipse(lx, ly + sz * 0.03, sz * 0.085 * flick, sz * 0.15 * flick, 0, 0, TAU);
+          ctx.fill();
           ctx.restore();
         }
 
@@ -3336,10 +3389,7 @@
           for (const sp of this.sparks) this.drawSpark(ctx, sp.x, sp.y, sp.r, this.sparkAlpha(sp) * k);
           for (const l of this.sortedSky()) {
             const a = this.skyAlpha(l)*k;
-            // A short broken reflection recedes as the lantern climbs.
-            const shine = smoothstep(0,.55,l.age)*(1-smoothstep(0,h*.12,Math.abs(h*HZ-l.y)));
-            if (shine > .01) drawDashes(ctx,l.x,h*HZ+1,h*HZ+h*.044,l.size*.36,
-              "255, 195, 106",.55*a*shine,this.time,6,l.phase);
+            this.mirrorSkyLantern(ctx,l,l.x,l.y,l.size,a);
             this.drawSkyLantern(ctx,l,l.x,l.y,l.size,a);
           }
           for (const wl of this.waterLanterns) {
@@ -3809,7 +3859,7 @@
           const lastRow = clamp(Math.ceil(((ctx.canvas.height-view.f)/view.d-horizonY)*rows/lakeH)+1,0,rows);
           for (let i = 0; skyAlpha > 0 && i < lastRow; i++) {
             const t = i / rows;
-            const sway = Math.sin(this.time * 0.9 + t * 16) * (1 + t * 5) * 0.8;
+            const sway = waveSway(waveRow(t * lakeH / h)) * (1 + t * 5) * 0.8;
             ctx.globalAlpha = skyAlpha * 0.46 * smoothstep(0, 0.22, t) * (1 - t * 0.55);
             ctx.drawImage(this.silk, 0, SH * (1 - (i + 1) / rows), this.silk.width, SH / rows,
               sway - 8, horizonY + t * lakeH, w + 16, lakeH / rows);
@@ -3826,7 +3876,7 @@
             const clearance = skylineY(x, w, h, turn) - y;
             if (clearance <= 0) continue;
             const visible = skyAlpha * smoothstep(0, 5, clearance);
-            drawDashes(ctx, x, horizonY + 6, horizonY + h * 0.13, 13, "206, 244, 236", 0.34 * s.a * visible * Math.sin(p * Math.PI), this.time, 7, 2);
+            drawDashes(ctx, x, horizonY, h, 0.006, 0.13, 15, "206, 244, 236", 0.44 * s.a * visible * Math.sin(p * Math.PI), 2);
           }
           ctx.beginPath();
           ctx.rect(0, horizonY, w, lakeH);
@@ -4306,8 +4356,9 @@
           if (light < 0.998) canopy.sunPath(ctx, w, h, sun.x, v.hyF, 1 - light);
           if (light * bright > 0.002) {
             const half = Math.min(w * 0.185, h * 0.135);
-            drawDashes(ctx, sun.x, v.hyF + 3, h * 1.03, half * 0.95, "255, 206, 140", 0.72 * light * bright, canopy.time, 16, 2.2);
-            drawDashes(ctx, sun.x, v.hyF + 3, h * 1.00, half * 0.50, "255, 240, 200", 0.85 * light * bright, canopy.time, 16, 2.2);
+            const foot = 1.03 - v.hyF / h;
+            drawDashes(ctx, sun.x, v.hyF, h, 0.003, foot, half * 0.95, "255, 206, 140", 0.72 * light * bright, 2.2);
+            drawDashes(ctx, sun.x, v.hyF, h, 0.003, foot - 0.03, half * 0.50, "255, 240, 200", 0.85 * light * bright, 2.2);
           }
         }
 
@@ -5822,13 +5873,13 @@
           ctx.globalAlpha=1;
           for (let i=0;i<5;i++) {
             const x = cx + span*(i-2)*.154;
-            const y = hy+h*(.07+.013*Math.sin(i*7.8));
-            drawDashes(ctx,x,y,y+h*(.06+.05*Math.sin(i*2.7)**2),
-              span*.103,"255, 194, 193",.32,this.time,7,3.8+i*1.7);
+            const from = .07+.013*Math.sin(i*7.8);
+            drawDashes(ctx,x,hy,h,from,from+.06+.05*Math.sin(i*2.7)**2,
+              span*.103,"255, 194, 193",.32,3.8+i*1.7);
           }
           // Blossoms, trunk and sunlight mirrored as soft dashes
-          drawDashes(ctx, w - this.inset - U * 0.42 + lean, hy + 2, hy + h * 0.17, U * 0.40, "240, 170, 188", 0.52, this.time, 15, 0.6);
-          drawDashes(ctx, w - this.inset - U * 0.72 + lean, hy + 4, hy + h * 0.12, U * 0.30, "246, 200, 208", 0.36, this.time, 10, 2.1);
+          drawDashes(ctx, w - this.inset - U * 0.42 + lean, hy, h, 0.002, 0.17, U * 0.40, "240, 170, 188", 0.52, 0.6);
+          drawDashes(ctx, w - this.inset - U * 0.72 + lean, hy, h, 0.004, 0.12, U * 0.30, "246, 200, 208", 0.36, 2.1);
           if (sunlit) this.sunPath(ctx, w, h, this.morningSun(w,h).x, hy, 1);
           rememberView("canopyLake",ctx);
           this.water.render(ctx, "255, 255, 250");
@@ -5840,7 +5891,7 @@
         }
 
         sunPath(ctx, w, h, x, hy, a) {
-          drawDashes(ctx, x, hy + 2, hy + h * 0.16, Math.min(w * 0.17, 170), "255, 228, 196", 0.90 * a, this.time, 15, 4.0);
+          drawDashes(ctx, x, hy, h, 0.002, 0.16, Math.min(w * 0.17, 170), "255, 228, 196", 0.90 * a, 4.0);
         }
 
         renderBase(ctx, w, h, cam = world.look(4, w).cam, turn = this.exitDistance(w)) {
@@ -6004,15 +6055,78 @@
           c.fillStyle=shade;
           c.fillRect(0,-h*.32,w,.4*h);
           // A single patch of wet sand and three stones in the lee of the bank.
-          for (let j = 0; j < 12; j++) {
+          for (let j = 0; j < 24; j++) {
             c.beginPath();
             for (let i = 0; i <= 160; i++) {
               const x = i / 160;
-              c.lineTo(x*w, h*(this.bank(x) - .074 + .004*j));
+              c.lineTo(x*w, h*(this.bank(x) - .078 + .0022*j));
             }
             c.lineTo(w,h); c.lineTo(0,h);
-            c.fillStyle = "rgba(57, 34, 57, .023)";
+            c.fillStyle = "rgba(57, 34, 57, .012)";
             c.fill();
+          }
+          // Sand just left by the wave still mirrors the evening sky. The water covers the rest.
+          for (let k = 0; k < 12; k++) {
+            c.beginPath();
+            for (let i = 0; i <= 160; i++) {
+              const x = i/160;
+              c.lineTo(x*w, h*(this.bank(x) - .050 + .0034*k + .003*Math.sin(21*x)));
+            }
+            c.lineTo(w,h); c.lineTo(0,h);
+            c.fillStyle = "#f6c3b50c";
+            c.fill();
+          }
+          // Grains, a few wind ripples running along the bank, and the line of small
+          // pebbles and shells that the highest wave left behind. Always the same ones.
+          let seed = 7;
+          const rnd = () => { const v = Math.sin(++seed * 127.1) * 43758.5453; return v - Math.floor(v); };
+          for (const [color,share] of [["#ffdcb82e",.5],["#22142c33",.5]]) {
+            c.fillStyle = color;
+            c.beginPath();
+            const grains = clamp(w*h/1500,160,1100)*share;
+            for (let i = 0; i < grains; i++) {
+              const x = rnd(), y = this.bank(x) - .085 - rnd()**1.3*.62;
+              const q = .35 + .55*rnd();
+              if (y < .012) continue;
+              c.moveTo(x*w+q,y*h);
+              c.arc(x*w,y*h,q,0,TAU);
+            }
+            c.fill();
+          }
+          for (let j = 0; j < 5; j++) {
+            for (let k = 0; k < 2; k++) {
+              const x0 = -.10 + .52*k + .30*rnd(), len = .16 + .20*rnd(), lift = .125 + .068*j + .024*rnd();
+              const thick = .0045 + .0035*rnd();
+              // The meadow continues the row y = 0 of this picture upward, so that row stays plain
+              let high = 1;
+              for (let i = 0; i <= 16; i++) high = Math.min(high, this.bank(x0+len*i/16) - lift);
+              if (high < .035) continue;
+              for (const [dy,color] of [[0,"#2c1a3006"],[.009,"#ffd0a803"]]) for (let q = 1; q <= 5; q++) {
+                c.beginPath();
+                for (let i = 0; i <= 64; i++) {
+                  const t = i <= 32 ? i/32 : 2-i/32, x = x0 + len*t;
+                  const edge = (i <= 32 ? -1 : 1)*thick*q/3*Math.sin(Math.PI*t)**1.5;
+                  c.lineTo(x*w, h*(this.bank(x) - lift + dy + edge + .006*Math.sin(x*17+j*2)));
+                }
+                c.fillStyle = color;
+                c.fill();
+              }
+            }
+          }
+          for (let i = 0; i < 34; i++) {
+            const x = rnd(), y = this.bank(x) - .070 - .014*rnd()*rnd() + .004*Math.sin(x*40);
+            const q = m*(.0014 + .0030*rnd()**2), shell = rnd() < .28;
+            if (y < .020) continue;
+            c.save();
+            c.translate(x*w,y*h);
+            c.rotate((rnd()-.5)*1.2);
+            c.fillStyle = "#1f132a4d";
+            c.beginPath(); c.ellipse(q*.45,q*.30,q*1.25,q*.75,0,0,TAU); c.fill();
+            c.fillStyle = shell ? "#f3cdb4" : ["#5a4453","#7d5f66","#96716c"][i%3];
+            c.beginPath(); c.ellipse(0,0,q*1.1,q*.72,0,0,TAU); c.fill();
+            c.fillStyle = shell ? "#fff0dc99" : "#ffd8b340";
+            c.beginPath(); c.ellipse(-q*.3,-q*.2,q*.5,q*.26,0,0,TAU); c.fill();
+            c.restore();
           }
           // A single tuft rooted behind the large stone. Only the tips catch the light.
           c.save();
@@ -6040,19 +6154,80 @@
             c.translate(.78*w + dx*m, .34*h + dy*m);
             c.rotate(angle);
             c.scale(r,r);
-            c.fillStyle = "#231b3036";
-            c.beginPath(); c.ellipse(.2,-.08,1.05,.44,0,0,TAU); c.fill();
-            const rock = c.createLinearGradient(-.62,.45,.12,-.6);
-            rock.addColorStop(0,"#d49a80");
-            rock.addColorStop(.24,"#87646a");
-            rock.addColorStop(1,"#423447");
+            // The light comes from the left, where the sunset lies on the water
+            for (const [reach,color] of [[1.0,"#231b3040"],[1.25,"#231b3026"],[1.5,"#231b3018"]]) {
+              c.fillStyle = color;
+              c.beginPath(); c.ellipse(.30*reach,.10,.98*reach,.40,.06,0,TAU); c.fill();
+            }
+            this.traceStone(c);
+            const rock = c.createLinearGradient(-.92,-.42,.70,.42);
+            for (const [k,v] of [[0,"#e6ae8d"],[.26,"#b2837b"],[.58,"#705765"],[1,"#3a2d42"]]) rock.addColorStop(k,v);
             c.fillStyle = rock;
-            c.beginPath(); c.moveTo(-1,0);
-            c.bezierCurveTo(-.89,-.67,.28,-.85,.85,-.26);
-            c.bezierCurveTo(1.6,.59,-1.16,.71,-1,0); c.fill();
+            c.fill();
+            this.stoneDetail(c,"#2c2138");
             c.restore();
           }
+          // The stone in the water never changes, so it is painted once as well
+          const art = this.stoneArt = document.createElement("canvas"), size = m*this.stone.radius*d;
+          art.width = Math.ceil(2.2*size);
+          art.height = Math.ceil(1.4*size);
+          const s = art.getContext("2d");
+          s.scale(art.width/2.2,art.height/1.4);
+          s.translate(1.1,1);
+          this.traceStone(s);
+          const wet = s.createLinearGradient(-.42,-.86,.36,.26);
+          for (const [k,v] of [[0,"#ffdcab"],[.30,"#dca78c"],[.66,"#8d6f7d"],[1,"#433c56"]]) wet.addColorStop(k,v);
+          s.fillStyle = wet;
+          s.fill();
+          this.stoneDetail(s,"#1d2740");
           this.sandReady = true;
+        }
+
+        // One weathered stone for bank and water, with blunt corners like the hills behind the lake
+        traceStone(c) {
+          c.beginPath();
+          c.moveTo(-1,.03);
+          c.bezierCurveTo(-1.03,-.12,-.97,-.30,-.86,-.42);
+          c.bezierCurveTo(-.76,-.54,-.60,-.70,-.44,-.76);
+          c.bezierCurveTo(-.26,-.83,-.02,-.86,.14,-.83);
+          c.bezierCurveTo(.32,-.79,.52,-.64,.68,-.52);
+          c.bezierCurveTo(.84,-.40,.99,-.16,1,.05);
+          c.bezierCurveTo(.80,.33,-.86,.32,-1,.03);
+          c.closePath();
+        }
+
+        // Its planes: a lit top, a shaded side, and the foot it stands in
+        stoneDetail(c,foot) {
+          c.save();
+          this.traceStone(c);
+          c.clip();
+          const side = c.createLinearGradient(.10,-.5,.95,.1);
+          side.addColorStop(0,"#33264470");
+          side.addColorStop(1,"#33264430");
+          c.fillStyle = side;
+          c.beginPath();
+          c.moveTo(.14,-.88);
+          c.quadraticCurveTo(.30,-.58,.24,-.42);
+          c.quadraticCurveTo(.20,-.20,.42,.40);
+          c.lineTo(1.2,.40); c.lineTo(1.2,-.90);
+          c.fill();
+          const lit = c.createLinearGradient(-.5,-.84,-.2,-.38);
+          lit.addColorStop(0,"#fff0cc66");
+          lit.addColorStop(1,"#fff0cc14");
+          c.fillStyle = lit;
+          c.beginPath();
+          c.moveTo(-.90,-.40);
+          c.quadraticCurveTo(-.58,-.50,-.34,-.45);
+          c.quadraticCurveTo(-.02,-.40,.24,-.42);
+          c.quadraticCurveTo(.30,-.58,.14,-.90);
+          c.lineTo(-.90,-.95);
+          c.fill();
+          const base = c.createLinearGradient(0,-.20,0,.26);
+          base.addColorStop(0,foot+"00");
+          base.addColorStop(1,foot+"b8");
+          c.fillStyle = base;
+          c.fillRect(-1.1,-.20,2.2,.6);
+          c.restore();
         }
 
         drawBlossom(c,x,y,r,rot,flat,alpha,shadow) {
@@ -6270,18 +6445,11 @@
           }
           c.globalAlpha = 1;
           c.scale(r,r);
-          c.fillStyle = "#0e223c75";
-          c.beginPath(); c.ellipse(.09,.16,1.05,.38,.07,0,TAU); c.fill();
-          const rock = c.createLinearGradient(-.2,-.89,.12,.19);
-          rock.addColorStop(0,"#ffdda9");
-          rock.addColorStop(.33,"#dfaa8d");
-          rock.addColorStop(.7,"#947580");
-          rock.addColorStop(1,"#484259");
-          c.fillStyle = rock;
-          c.beginPath(); c.moveTo(-1,0);
-          c.bezierCurveTo(-.87,-.59,-.34,-.94,.17,-.82);
-          c.bezierCurveTo(.59,-.74,.94,-.4,1,.02);
-          c.bezierCurveTo(.79,.34,-.88,.32,-1,0); c.fill();
+          for (const [k,color] of [[1,"#0e223c48"],[1.14,"#0e223c30"],[1.32,"#0e223c1c"]]) {
+            c.fillStyle = color;
+            c.beginPath(); c.ellipse(.10*k,.17*k,1.05*k,.36*k,.05,0,TAU); c.fill();
+          }
+          c.drawImage(this.stoneArt,-1.1,-1,2.2,1.4);
           c.strokeStyle = "#ffe4bcba";
           c.lineWidth = .037;
           c.beginPath(); c.ellipse(0,0,1.06,.27,0,.12,2.95); c.stroke();
@@ -6327,6 +6495,7 @@
           if (this.samples?.length !== n+1) {
             this.samples=new Float64Array(n+1);
             this.lower=new Float64Array(n+1);
+            this.pulses=new Float64Array(n+1);
             this.tideSamples=new Float64Array(n+1);
           }
           const front = new Path2D();
@@ -6347,22 +6516,20 @@
             [.57,"#275364"],[.84,"#123746"],[1,"#102936"]]) g.addColorStop(k,v);
           c.fillStyle=g;
           c.fillRect(0,0,w,waterBottom);
-          // A single pool of reflected sunset, with a few glints that rise together.
+          // A single pool of reflected sunset. Its path lies on the same waves as every light on
+          // the lake, seen here from closer by: the horizon is the upper edge of the frame.
           const sx = w*.23;
           c.save();
           c.globalCompositeOperation = "screen";
           c.globalAlpha = .38;
           c.drawImage(glowSprites.amber, sx-w*.36, -h*.47, w*.72, h*1.52);
-          c.fillStyle = "#ffdaac";
-          for (let i = 0; i < 10; i++) {
-            const k = i/10;
-            const y = h*(.23 + .28*k + .006*Math.sin(i*4.8)) - m*.008*Math.cos(this.phase()-k);
-            const x = sx + m*.042*Math.sin(i*7.82 + .25*Math.sin(t*.4));
-            const r = m*(.033 + .017*Math.cos(i*4.9 + .32*t));
-            c.globalAlpha = .26*(1-k)*(.76 + .24*Math.cos(this.phase()-k*4));
-            c.beginPath(); c.ellipse(x,y,r,.55+m*.0011,0,0,TAU); c.fill();
-          }
           c.restore();
+
+          const lake=.5*h, row=y=>y/.5;
+          drawDashes(c,sx,-m*.010*Math.cos(this.phase()),lake,row(this.bank(.23)-.01),row(.565),m*.082,"255, 220, 176",.34,4.0);
+          // The stone breaks the glow into the same dashes
+          const {x:rx,y:ry,radius:rr}=this.stone;
+          drawDashes(c,rx*w,0,lake,row(ry+.012),row(ry+.10),rr*m*.66,"255, 206, 170",.17,1.2);
 
           // Tapered bands of foam follow the crest, breaking into fine threads.
           const foam = (heights, offset, width, phase, color) => {
@@ -6378,6 +6545,22 @@
             c.fillStyle=color;
             c.fill(band);
           };
+          // The hollow under a crest: soft layers instead of one hard shape
+          const shade = (heights, phase) => {
+            const lower = this.lower, pulse = this.pulses;
+            for (let i=0; i<=n; i++) pulse[i]=.42+.58*this.foamPulse(i/n,phase);
+            for (let k=1; k<=5; k++) {
+              const band = new Path2D();
+              for (let i=0; i<=n; i++) {
+                const x=i/n, top=heights[i]-m*.008;
+                band.lineTo(x*w,top);
+                lower[i]=top+m*.0150*k*pulse[i];
+              }
+              for (let i=n;i>=0;i--) band.lineTo(i*w/n,lower[i]);
+              c.fillStyle="#0a294611";
+              c.fill(band);
+            }
+          };
           const crests = [];
           for (let j=0; j<2; j++) {
             const p=this.crestPosition(j);
@@ -6387,8 +6570,8 @@
             for(let i=0;i<=n;i++) swell[i]=h*this.swellY(i/n,p);
             c.save();
             c.globalAlpha=a;
-            foam(swell,0,.042,p*7,"#0a294633");
-            foam(swell,-.016,.025,p*7,"#ffdfa932");
+            shade(swell,p*7);
+            foam(swell,-.016,.025,p*7,"#ffdfa926");
             foam(swell,-.016,.0045,p*7,"#ffedc8a8");
             foam(swell,-.027,.0026,p*7+1,"#ffe7c279");
             c.restore();
@@ -6404,6 +6587,17 @@
           foam(tide,0,.013,t*.51,"#fff1cfa6");
           foam(tide,.021,.004,t*.51+.5,"#ffebc4aa");
           foam(tide,.038,.0026,t*.51+2,"#ffdcac80");
+          // A few bubbles trail behind the edge
+          c.fillStyle="#fff3d8b0";
+          for (let i=0;i<48;i++) {
+            const x=(i*.6180340)%1, pulse=this.foamPulse(x,t*.51);
+            const q=m*(.0007+.0013*((i*.7320508)%1))*pulse;
+            if (q<.35) continue;
+            const y=h*this.tide(x)+m*(.014+.034*((i*.4142136)%1));
+            c.beginPath();
+            c.arc(x*w,y,q,0,TAU);
+            c.fill();
+          }
           c.strokeStyle="#fff5daed";
           c.lineWidth=1.5+m*.002;
           c.stroke(front);
@@ -7119,18 +7313,19 @@
         }
 
         // The higher sky: the glow of the sun below, long veils of cloud, violet above
-        drawSky(c, w, h) {
+        // sun: where the disc stands in this picture, so that its bloom always surrounds it
+        drawSky(c, w, h, sun) {
           const g = c.createLinearGradient(0,0,w*.05,h);
           for (const [k,rgb] of [[0,[66,64,104]],[.26,[112,84,124]],[.50,[184,110,128]],[.72,[232,142,118]],[.90,[251,178,122]],[1,[255,204,142]]]) {
             g.addColorStop(k,`rgb(${rgb})`);
           }
           c.fillStyle = g;
           c.fillRect(-1,-h,w+2,h*3);
-          const sun = world.scenes[6].sunset(w,h,1), r = Math.max(w*.42,h*.55);
+          const r = Math.max(w*.42,h*.55);
           c.save();
           c.globalCompositeOperation = "screen";
-          c.globalAlpha = .62;
-          c.drawImage(glowSprites.amber,sun.x-r,h*(FLOCK.horizon-.05)-r*.8,2*r,1.6*r);
+          c.globalAlpha *= .62; // it fades in with the rest of this sky
+          c.drawImage(glowSprites.amber,sun.x-r,sun.y-r*.8,2*r,1.6*r);
           c.restore();
           const drift = world.scenes[4].time;
           for (let i=0;i<9;i++) {
@@ -7156,9 +7351,15 @@
         coverSky(c, w, h, e, sun) {
           const cover = smoothstep(.12,.85,e), at = c.getTransform();
           c.save();
-          c.setTransform(c.canvas.width/w,0,0,c.canvas.height/h,0,-(1-e)*.55*c.canvas.height);
+          const lift = (1-e)*.55, kx = c.canvas.width/w, ky = c.canvas.height/h;
+          c.setTransform(kx,0,0,ky,0,-lift*c.canvas.height);
           c.globalAlpha = cover;
-          this.drawSky(c,w,h);
+          // This sky comes down from above, but the sun belongs to the landscape. Its bloom
+          // stays with the disc and settles a little lower, toward the horizon, on the way up.
+          this.drawSky(c,w,h,{
+            x: (at.a*sun.x+at.e)/kx,
+            y: (at.d*(sun.y+h*.024*e)+at.f)/ky + lift*h,
+          });
           c.setTransform(at);
           const disc = c.createLinearGradient(0,sun.y-sun.r,0,sun.y+sun.r);
           disc.addColorStop(0,"rgb(255,243,207)");
@@ -8077,7 +8278,7 @@
         // dusk: how far the grass stands dark against the evening light
         // tint, dark: colour of the hour laid over tree and shores
         look(idx, w) {
-          if (idx === 2) return { turn: 0, tint: [56, 33, 66], dark: 0.70, lamp: 1, cam: 0 };
+          if (idx === 2) return { turn: 0, tint: [38, 27, 48], dark: 0.84, lamp: 1, cam: 0 };
           if (idx === 3) return { turn: 0, tint: [9, 19, 34], dark: 0.86, lamp: 0.9, cam: 0.055 };
           if (idx === 6) return { turn: 1, tint: [172, 70, 66], dark: 0.30, lamp: 0.8, cam: 0, dusk: 1 }; // sunset
           return { turn: 1, tint: [186, 132, 152], dark: 0, lamp: 0.22, cam: 0 };
@@ -8261,8 +8462,10 @@
           ctx.globalCompositeOperation = "screen";
           ctx.globalAlpha = 0.75 * look.lamp * flick;
           ctx.drawImage(glowSprites.amber, x - s * 1.7, y - s * 1.7, s * 3.4, s * 3.4);
+          ctx.globalAlpha = 0.42 * look.lamp * look.lamp * flick; // and a pool of it on the ground
+          ctx.drawImage(glowSprites.amber, x - s * 1.5, hy + h * 0.004 - s * 0.26, s * 3.0, s * 0.52);
           ctx.restore();
-          drawDashes(ctx, x, hy + h * 0.036, hy + h * 0.15, s * 0.34, "250, 190, 112", 0.62 * look.lamp * (look.mirror === undefined ? 1 : look.mirror), time, 11, 0.4);
+          drawDashes(ctx, x, hy, h, 0.036, 0.15, s * 0.34, "250, 190, 112", 0.62 * look.lamp * (look.mirror === undefined ? 1 : look.mirror), 0.4);
           }
         }
 
@@ -8948,6 +9151,7 @@
           this.tiltDown(ctx, w, h, 1 - u, scenes, 2, 1, { lights: false, over: false });
           const sky = lan.sortedSky();
           const water = lan.waterLanterns;
+          const hy = h * lerp(HZ, -0.10, easeInOutSine(1 - u)); // where tiltDown holds the horizon
           const travel = (i) => {
             const d = (i % 9) * 0.022;
             return easeInOutCubic(clamp((u - d) / (1 - d), 0, 1));
@@ -9005,6 +9209,7 @@
             const form = smoothstep(0.30, 0.72, e);
             trail(s, at, e, mt.size);
             lotus.drawMote(ctx, p.x, p.y, mt.size * lerp(1, 1.6, form), s.a * (1 - smoothstep(0.55, 1, form)));
+            lan.mirrorSkyLantern(ctx, l, p.x, p.y, l.size, smoothstep(0.80, 1, e) * lan.skyAlpha(l), hy);
             lan.drawSkyLantern(ctx, l, p.x, p.y, lerp(mt.size * 2, l.size, smoothstep(0.30, 1, e)), form * lan.skyAlpha(l));
           });
           water.forEach((wl, k) => {
@@ -9019,7 +9224,7 @@
             trail(s, at, e, mt.size);
             lotus.drawMote(ctx, p.x, p.y, mt.size * lerp(1, 1.6, form), s.a * (1 - smoothstep(0.55, 1, form)));
             lan.drawWaterLantern(ctx, wl, p.x, p.y, lerp(mt.size * 2, wl.size, smoothstep(0.34, 1, e)),
-              form * lan.waterAlpha(wl), smoothstep(0.80, 1, e));
+              form * lan.waterAlpha(wl), smoothstep(0.80, 1, e), hy);
           });
         }
 
@@ -9062,6 +9267,7 @@
             const y = l.y - h * l.rise * progress * (2 - progress);
             const size = lerp(l.size, 1.5, e);
             const a = lan.skyAlpha(l);
+            lan.mirrorSkyLantern(ctx, l, x, y + look.cam * h, size, a * (1 - smoothstep(0, 0.45, u)), h * (HZ + look.cam));
             lan.drawSkyLantern(ctx, l, x, y, size, a * (1 - smoothstep(0.72, 1, e)));
             const star = a * smoothstep(0.65, 1, e) * (1 - aurora.lanternStarAlpha);
             if (star > 0.004) {
@@ -9082,7 +9288,7 @@
             const q = lan.waterPos(wl);
             const d = ((i * 5) % 9) * 0.03;
             const out = smoothstep(0.14 + d, 0.62 + d, u);
-            lan.drawWaterLantern(ctx, wl, q.x + (q.x - w * 0.5) * 0.10 * easeInOutSine(u), q.y + look.cam * h, wl.size * lerp(1, 0.72, out), lan.waterAlpha(wl) * (1 - out));
+            lan.drawWaterLantern(ctx, wl, q.x + (q.x - w * 0.5) * 0.10 * easeInOutSine(u), q.y + look.cam * h, wl.size * lerp(1, 0.72, out), lan.waterAlpha(wl) * (1 - out), 1, h * (HZ + look.cam));
           });
         }
 
