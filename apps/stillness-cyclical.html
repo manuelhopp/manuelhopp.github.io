@@ -686,28 +686,39 @@
       const mix3 = (a, b, t) => a.map((v, i) => Math.round(lerp(v, b[i], t))); // a colour between two others
       const via3 = (a, m, b, t) => (t < 0.5 ? mix3(a, m, t * 2) : mix3(m, b, t * 2 - 1)); // from a over m to b
       // Every light on the lake lies on the same waves. Row n has one fixed place below the
-      // horizon, and the rows widen toward the viewer. A light only decides which rows it
-      // catches, so lamp, lanterns, stars and sun always agree in spacing, thickness and sway.
-      const WAVE = { reach: 0.20, growth: 0.035 };
-      const waveDepth = (n) => WAVE.reach * (Math.exp(WAVE.growth * n) - 1); // share of the height below the horizon
-      const waveRow = (depth) => Math.log(1 + Math.max(0, depth) / WAVE.reach) / WAVE.growth;
-      const wavePitch = (depth) => (WAVE.reach + depth) * WAVE.growth;
+      // horizon. A light only decides which rows it catches, so lamp, lanterns, stars and sun
+      // always agree in spacing, thickness and sway.
+      // The rows follow perspective: on a level lake, waves of equal distance from each other appear
+      // spaced by the square of their depth below the horizon. Far out they would melt into one
+      // another, so the spacing never falls below `far`.
+      // far: spacing at the horizon · bend: depth at which it has doubled · edge: from here on,
+      // below the usual frame, it only grows by the share `beyond` · all as shares of the height
+      function lakeWaves({far, bend, edge, beyond}) {
+        const k = far / bend, last = Math.atan(edge / bend) / k, wide = far * (1 + (edge / bend) ** 2);
+        return {
+          depth: n => n <= last ? bend * Math.tan(k * n) : edge + wide * (Math.exp(beyond * (n - last)) - 1) / beyond,
+          row: d => d <= edge ? Math.atan(Math.max(0, d) / bend) / k : last + Math.log(1 + (d - edge) * beyond / wide) / beyond,
+          pitch: d => d <= edge ? far * (1 + (Math.max(0, d) / bend) ** 2) : wide + beyond * (d - edge),
+        };
+      }
+      const WAVES = lakeWaves({far: .0042, bend: .095, edge: .24, beyond: .08});
+      const SHORE_WAVES = lakeWaves({far: .0155, bend: .60, edge: .95, beyond: .03}); // seen from above, at the beach
       const waveSway = (n) => Math.sin(world.scenes[4].time * 0.8 + n * 0.75); // the tree's clock never stops
 
       // hy: the horizon · from, to: the lit stretch below it, as shares of the height
-      function drawDashes(ctx, x, hy, h, from, to, halfWidth, rgb, alpha, seed = 0) {
+      function drawDashes(ctx, x, hy, h, from, to, halfWidth, rgb, alpha, seed = 0, waves = WAVES) {
         if (alpha < 0.004 || to <= from) return;
         const time = world.scenes[4].time;
-        const last = waveRow(to);
-        for (let n = Math.ceil(waveRow(from)); n <= last; n++) {
-          const depth = waveDepth(n);
+        const last = waves.row(to);
+        for (let n = Math.ceil(waves.row(from)); n <= last; n++) {
+          const depth = waves.depth(n);
           const t = clamp((depth - from) / (to - from), 0, 1);
           const env = Math.pow(Math.sin(Math.PI * Math.pow(t, 0.8)), 0.8);
           if (!(env > 0.02)) continue;
           const rw = Math.max(1, halfWidth * env * (0.78 + 0.22 * Math.sin(n * 2.7 + seed + time * 0.5)));
           const cx = x + waveSway(n) * halfWidth * 0.16;
           const y = hy + depth * h;
-          const th = Math.min(wavePitch(depth) * h * 0.26, rw * 0.24);
+          const th = Math.min(waves.pitch(depth) * h * 0.26, rw * 0.24);
           ctx.fillStyle = `rgba(${rgb}, ${(alpha * env * (1 - t * 0.35)).toFixed(3)})`;
           ctx.beginPath(); // a lens: thick in the middle, pointed at both ends
           ctx.moveTo(cx - rw, y);
@@ -3195,11 +3206,11 @@
           // The last light of the sky lies along the far shore
           ctx.globalAlpha = 0.34;
           ctx.drawImage(glowSprites.amber, -w * 0.10, horizonY - h * 0.15, w * 1.2, h * 0.30);
-          for (let n = 1; n < 22; n++) {
-            const depth = waveDepth(n), d = depth / (1 - HZ);
+          for (let n = 1, last = WAVES.row(1 - HZ); n <= last; n++) {
+            const depth = WAVES.depth(n), d = depth / (1 - HZ);
             const x = w * (0.5 + 0.50 * Math.sin(n * 2.4 + this.time * 0.05 * (n % 2 ? 1 : -1))) + waveSway(n) * 4;
             const rw = w * (0.040 + 0.08 * d) * (0.8 + 0.4 * Math.sin(n * 5.1));
-            const half = wavePitch(depth) * h * 0.20;
+            const half = WAVES.pitch(depth) * h * 0.20;
             ctx.globalAlpha = 0.20 * (0.55 + 0.45 * Math.sin(this.time * 0.7 + n * 1.9)) * (1 - d * 0.65);
             ctx.drawImage(glowSprites.ivory, x - rw, horizonY + depth * h - half, rw * 2, half * 2);
           }
@@ -3751,12 +3762,67 @@
           ctx.restore();
         }
 
+        // The same ribbons as below, computed by the graphics card
+        weave(offset) {
+          this.loom ||= new GLCanvas(gl => {
+            const n = this.ribbons.length;
+            this.weaver = glProgram(gl, `
+              void main() { gl_Position = vec4(vec2(gl_VertexID&1, gl_VertexID>>1)*4.-1., 0., 1.); }`, `
+              precision highp float;
+              uniform sampler2D uStrips;
+              uniform vec2 uSize;
+              uniform float uOffset, uSpan, uTime;
+              uniform vec4 uShape[${n}]; // height of the foot, fold, frequency, speed
+              uniform vec4 uLight[${n}]; // height, strength, rays, number
+              out vec4 color;
+              void main() {
+                vec2 at = vec2(gl_FragCoord.x-.5, uSize.y-gl_FragCoord.y);
+                float t = .5 + (at.x/uSize.x - .5 + uOffset)*uSpan;
+                vec3 sum = vec3(0.);
+                for (int k=0;k<${n};k++) {
+                  vec4 s = uShape[k], l = uLight[k];
+                  float fold = sin(t*6.283185307*s.z + uTime*s.w)*s.y
+                    + sin(t*6.283185307*s.z*2.1 - uTime*s.w*1.4)*s.y*.34;
+                  float slow = .55+.45*sin(t*9. + uTime*.35 + l.w*2.1);
+                  float ray = .80+.20*sin(t*l.z + uTime*.55 + sin(t*13. + uTime*.2)*2.);
+                  float hh = l.x*uSize.y*(.80+.30*slow)*(.90+.10*ray);
+                  float foot = (s.x+fold)*uSize.y + hh*.30, start = foot-hh;
+                  if (at.y < start || at.y >= foot) continue;
+                  float f = clamp((at.y-start)*128./hh-.5, 0., 126.9999);
+                  int i = int(f);
+                  sum += mix(texelFetch(uStrips,ivec2(i,k),0).rgb, texelFetch(uStrips,ivec2(i+1,k),0).rgb, f-float(i))
+                    *l.y*(.35+.65*slow)*ray;
+                }
+                color = vec4(sum/255., 1.);
+              }`);
+            const {p, at} = this.weaver, all = new Float32Array(128*n*3);
+            this.strips.forEach((strip,k) => all.set(strip,128*3*k));
+            gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+            for (const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB32F,128,n,0,gl.RGB,gl.FLOAT,all);
+            gl.useProgram(p);
+            gl.uniform4fv(at["uShape[0]"],this.ribbons.flatMap(b => [b.yBase,b.amp,b.freq,b.speed]));
+            gl.uniform4fv(at["uLight[0]"],this.ribbons.flatMap((b,k) => [b.height,b.alpha,b.rays,k]));
+          });
+          if (!this.loom.usable) return false;
+          const {gl, canvas} = this.loom, {at} = this.weaver, {width:W, height:H} = this.silk;
+          this.loom.size(W,H);
+          gl.uniform2f(at.uSize,W,H);
+          gl.uniform1f(at.uOffset,offset);
+          gl.uniform1f(at.uSpan,this.silkSpan);
+          gl.uniform1f(at.uTime,this.time);
+          gl.drawArrays(gl.TRIANGLES,0,3);
+          this.silkCtx.drawImage(canvas,0,0);
+          return true;
+        }
+
         paintSilk(offset = 0) {
           // Reuse a ribbon frame for the slow shimmer, but track every pan.
           const tick = Math.floor(this.time*30);
           if (offset === this.silkOffset && tick === this.silkTick) return;
           this.silkTick = tick;
           this.silkOffset = offset;
+          if (this.weave(offset)) return;
           const g = this.silkCtx;
           const W = this.silk.width;
           const H = this.silk.height;
@@ -3859,7 +3925,7 @@
           const lastRow = clamp(Math.ceil(((ctx.canvas.height-view.f)/view.d-horizonY)*rows/lakeH)+1,0,rows);
           for (let i = 0; skyAlpha > 0 && i < lastRow; i++) {
             const t = i / rows;
-            const sway = waveSway(waveRow(t * lakeH / h)) * (1 + t * 5) * 0.8;
+            const sway = waveSway(WAVES.row(t * lakeH / h)) * (1 + t * 5) * 0.8;
             ctx.globalAlpha = skyAlpha * 0.46 * smoothstep(0, 0.22, t) * (1 - t * 0.55);
             ctx.drawImage(this.silk, 0, SH * (1 - (i + 1) / rows), this.silk.width, SH / rows,
               sway - 8, horizonY + t * lakeH, w + 16, lakeH / rows);
@@ -4766,6 +4832,11 @@
             }));
             return sheet;
           });
+          // The original paintings side by side, for close-ups on the graphics card
+          const N = this.puffs[0][0].width, art = this.puffArt = document.createElement("canvas");
+          art.width = art.height = 3*N;
+          const g = art.getContext("2d");
+          this.puffs.forEach((row,tone) => row.forEach((sprite,v) => g.drawImage(sprite,v*N,tone*N)));
         }
 
         horizon() { return this.h * HZ; }
@@ -5345,8 +5416,26 @@
           for(const [li,at,len,v] of [
             [1,12,.114,1],[6,9,.09,2],[2,9,.12,3],[7,10,.097,0],[4,7,.084,4]
           ]) trail(li,at,len,v);
+          // All blossoms of one layer at once: same sheets, same limits as in drawPuff
+          const drawPuffs = shaded => {
+            // On larger canvases handing over two layers costs more than the stamps save
+            if (ctx.canvas.width*ctx.canvas.height > 2.2e6 || !stamps.begin(ctx)) {
+              for (const p of this.tree.puffs) if ((p.tone === 0) === shaded) drawPuff(p);
+              return;
+            }
+            for (const p of this.tree.puffs) {
+              if (p.hidden || (p.tone === 0) !== shaded) continue;
+              const r = p.r * U * bloom * puffSizes[p.tone], reach = r*1.42;
+              if (r < 1 || p.x > right+reach || p.x < left-reach ||
+                  p.y < top-reach || p.y > bottom+reach) continue;
+              const diameter = 2*r*view.a;
+              if (diameter > 160) stamps.add(p.x,p.y,r,(p.column%4)*Math.PI/2,p.v,p.tone,2);
+              else stamps.add(p.x,p.y,r,0,p.column,p.tone,diameter <= 56 ? 0 : 1);
+            }
+            stamps.draw(ctx,[[this.puffSheets[0],12,3],[this.puffSheets[1],12,3],[this.puffArt,3,3]]);
+          };
           // Shaded blossoms, then wood, then the sunlit ones in front
-          for (const p of this.tree.puffs) if (p.tone === 0) drawPuff(p);
+          drawPuffs(true);
           for (const l of this.tree.limbs) if (l.twig) drawLimb(l);
           for (let i = this.tree.branchCount - 1; i >= 1; i--) drawLimb(this.tree.limbs[i]);
           ctx.save();
@@ -5355,7 +5444,7 @@
           ctx.clip();
           drawLimb(this.tree.limbs[0]);
           ctx.restore();
-          for (const p of this.tree.puffs) if (p.tone !== 0) drawPuff(p);
+          drawPuffs(false);
           // Fine flowering tips cascade in front of the darker boughs.
           trail(6,12,.105,3);
           trail(11,10,.095,0);
@@ -5997,8 +6086,9 @@
           this.waterPetals = [
             [.28,.586,.014,.5], [.415,.508,.010,2.4], [.675,.736,.012,4.2]
           ].map(layout=>({layout}));
-          // Shared geometry for drawing the stones and finding resting spots.
-          this.rocks = [[0,0,.052,-.15],[-.066,.018,.026,.13],[.075,-.006,.014,-.1]];
+          // Shared geometry for drawing the stones and finding resting spots. They all lie level,
+          // like the one in the water: a tilted foot would contradict the view from above.
+          this.rocks = [[0,0,.052],[-.066,.018,.026],[.075,-.006,.014]];
           this.flies = [3,1,1,3].flatMap((count,rock) =>
             Array.from({length:count}, (_,j) => {
               const phase = TAU*(j/count+.137*rock);
@@ -6148,16 +6238,15 @@
             c.fill();
           }
           c.restore();
-          for (const [dx,dy,size,angle] of this.rocks) {
+          for (const [dx,dy,size] of this.rocks) {
             const r = size*m;
             c.save();
             c.translate(.78*w + dx*m, .34*h + dy*m);
-            c.rotate(angle);
             c.scale(r,r);
             // The light comes from the left, where the sunset lies on the water
             for (const [reach,color] of [[1.0,"#231b3040"],[1.25,"#231b3026"],[1.5,"#231b3018"]]) {
               c.fillStyle = color;
-              c.beginPath(); c.ellipse(.30*reach,.10,.98*reach,.40,.06,0,TAU); c.fill();
+              c.beginPath(); c.ellipse(.30*reach,.07,.98*reach,.27,0,0,TAU); c.fill();
             }
             this.traceStone(c);
             const rock = c.createLinearGradient(-.92,-.42,.70,.42);
@@ -6447,7 +6536,7 @@
           c.scale(r,r);
           for (const [k,color] of [[1,"#0e223c48"],[1.14,"#0e223c30"],[1.32,"#0e223c1c"]]) {
             c.fillStyle = color;
-            c.beginPath(); c.ellipse(.10*k,.17*k,1.05*k,.36*k,.05,0,TAU); c.fill();
+            c.beginPath(); c.ellipse(.10*k,.17*k,1.05*k,.36*k,0,0,TAU); c.fill();
           }
           c.drawImage(this.stoneArt,-1.1,-1,2.2,1.4);
           c.strokeStyle = "#ffe4bcba";
@@ -6516,8 +6605,8 @@
             [.57,"#275364"],[.84,"#123746"],[1,"#102936"]]) g.addColorStop(k,v);
           c.fillStyle=g;
           c.fillRect(0,0,w,waterBottom);
-          // A single pool of reflected sunset. Its path lies on the same waves as every light on
-          // the lake, seen here from closer by: the horizon is the upper edge of the frame.
+          // A single pool of reflected sunset. Its path follows the same rule as every light on
+          // the lake, but seen from above: here the waves are larger and their spacing changes less.
           const sx = w*.23;
           c.save();
           c.globalCompositeOperation = "screen";
@@ -6526,10 +6615,10 @@
           c.restore();
 
           const lake=.5*h, row=y=>y/.5;
-          drawDashes(c,sx,-m*.010*Math.cos(this.phase()),lake,row(this.bank(.23)-.01),row(.565),m*.082,"255, 220, 176",.34,4.0);
+          drawDashes(c,sx,-m*.010*Math.cos(this.phase()),lake,row(this.bank(.23)-.01),row(.565),m*.082,"255, 220, 176",.34,4.0,SHORE_WAVES);
           // The stone breaks the glow into the same dashes
           const {x:rx,y:ry,radius:rr}=this.stone;
-          drawDashes(c,rx*w,0,lake,row(ry+.012),row(ry+.10),rr*m*.66,"255, 206, 170",.17,1.2);
+          drawDashes(c,rx*w,0,lake,row(ry+.012),row(ry+.13),rr*m*.66,"255, 206, 170",.17,1.2,SHORE_WAVES);
 
           // Tapered bands of foam follow the crest, breaking into fine threads.
           const foam = (heights, offset, width, phase, color) => {
@@ -6614,11 +6703,11 @@
           c.globalCompositeOperation="screen";
           for (const f of this.flies) {
             const wet = f.rock === this.rocks.length;
-            const [dx,dy,size,angle] = wet ? [0,0,this.stone.radius,0] : this.rocks[f.rock];
+            const [dx,dy,size] = wet ? [0,0,this.stone.radius] : this.rocks[f.rock];
             const radius = size*m;
             const px = (wet ? this.stone.x : .78)*w + dx*m + f.perch*radius;
             const py = (wet ? this.stone.y : .34)*h + dy*m
-              + radius*((wet ? -.82 : -.61)+f.perch*angle+.48*f.perch*f.perch);
+              + radius*(-.82+.48*f.perch*f.perch);
             const cycle = (t/f.period+f.offset)%1;
             const flight = smoothstep(.10,.31,cycle)*(1-smoothstep(.78,1,cycle));
             const a = t*TAU/f.period+f.phase;
@@ -6962,6 +7051,209 @@
       }
 
       /* -------------------------------------------------------------------------- */
+      /*  Many small pictures at once. Birds and blossoms are stamps from a sheet;  */
+      /*  the graphics card places all of them in a single call. Sampling, order    */
+      /*  and blending are those of drawImage, so both ways give the same picture.  */
+      /*  Every user keeps its 2D version for devices without (fast) WebGL2.        */
+      /* -------------------------------------------------------------------------- */
+      function glProgram(gl, vertex, fragment) {
+        const p = gl.createProgram();
+        for (const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+          const s = gl.createShader(type);
+          gl.shaderSource(s, "#version 300 es\n"+source);
+          gl.compileShader(s);
+          gl.attachShader(p, s);
+        }
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+          throw new Error(gl.getAttachedShaders(p).map(s => gl.getShaderInfoLog(s)).join("\n"));
+        }
+        const at = {};
+        for (let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++) {
+          const {name} = gl.getActiveUniform(p,i);
+          at[name] = gl.getUniformLocation(p,name);
+        }
+        return {p, at};
+      }
+
+      // A canvas with a WebGL2 context that survives the loss of the graphics card.
+      class GLCanvas {
+        constructor(build) {
+          this.canvas = document.createElement("canvas");
+          this.build = build;
+          this.ready = false;
+          this.canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); this.ready = false; });
+          this.canvas.addEventListener("webglcontextrestored", () => this.start());
+        }
+
+        start() {
+          this.started = true;
+          // In software, WebGL would be slower than the 2D canvas it is meant to relieve
+          const gl = this.gl ||= this.canvas.getContext("webgl2",
+            {alpha:true, antialias:false, depth:false, stencil:false, failIfMajorPerformanceCaveat:true});
+          if (!gl || gl.isContextLost()) return;
+          const info = gl.getExtension("WEBGL_debug_renderer_info");
+          if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))) return;
+          try {
+            this.build(gl);
+            this.ready = true;
+          } catch (err) {
+            console.warn("Stillness: drawn without WebGL", err);
+            this.ready = false;
+          }
+        }
+
+        get usable() {
+          if (!this.started) this.start();
+          return this.ready;
+        }
+
+        size(w, h) {
+          if (this.canvas.width !== w) this.canvas.width = w;
+          if (this.canvas.height !== h) this.canvas.height = h;
+          this.gl.viewport(0,0,w,h);
+        }
+      }
+
+      const STAMP = 8; // x, y, half the size, angle · column, row, sheet, unused
+      class StampLayer {
+        constructor() {
+          this.data = new Float32Array(4096*STAMP);
+          this.count = 0;
+          this.spent = this.draws = 0;
+          this.slow = false;
+          this.gpu = new GLCanvas(gl => {
+            this.program = glProgram(gl, `
+              layout(location=0) in vec4 aPlace;
+              layout(location=1) in vec4 aCell;
+              uniform vec4 uView;  // scale and offset of the scene, in pixels
+              uniform vec2 uSize;
+              out vec2 vAt;
+              flat out vec2 vCell;
+              flat out int vSheet;
+              void main() {
+                vec2 q = vec2(gl_VertexID&1, gl_VertexID>>1), d = (q*2.-1.)*aPlace.z;
+                float c = cos(aPlace.w), s = sin(aPlace.w);
+                vec2 at = (aPlace.xy + vec2(c*d.x-s*d.y, s*d.x+c*d.y))*uView.xy + uView.zw;
+                gl_Position = vec4(at.x/uSize.x*2.-1., 1.-at.y/uSize.y*2., 0., 1.);
+                vAt = q;
+                vCell = aCell.xy;
+                vSheet = int(aCell.z);
+              }`, `
+              precision highp float;
+              uniform sampler2D uSheet[3];
+              uniform vec2 uGrid[3];
+              uniform float uAlpha;
+              in vec2 vAt;
+              flat in vec2 vCell;
+              flat in int vSheet;
+              out vec4 color;
+              // Never sample beyond the own cell of the sheet
+              vec4 stamp(sampler2D sheet, vec2 grid) {
+                vec2 half_ = .5*grid/vec2(textureSize(sheet,0));
+                return textureLod(sheet, (vCell+clamp(vAt,half_,1.-half_))/grid, 0.);
+              }
+              void main() {
+                color = uAlpha*(vSheet==0 ? stamp(uSheet[0],uGrid[0]) : vSheet==1 ? stamp(uSheet[1],uGrid[1]) : stamp(uSheet[2],uGrid[2]));
+              }`);
+            this.buffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+            gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.DYNAMIC_DRAW);
+            for (let i=0;i<2;i++) {
+              gl.enableVertexAttribArray(i);
+              gl.vertexAttribPointer(i,4,gl.FLOAT,false,STAMP*4,i*16);
+              gl.vertexAttribDivisor(i,1);
+            }
+            gl.useProgram(this.program.p);
+            gl.uniform1iv(this.program.at["uSheet[0]"],[0,1,2]);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+            gl.clearColor(0,0,0,0);
+            this.textures = new Map(); // sheet canvas -> texture, for every sheet in use
+          });
+        }
+
+        // Can this view be drawn here? Then collect stamps with add() and finish with draw().
+        begin(c) {
+          const m = c.getTransform();
+          if (this.slow || m.b || m.c || !this.gpu.usable) return false;
+          this.view = m;
+          this.count = 0;
+          return true;
+        }
+
+        add(x, y, r, turn, column, row, sheet) {
+          const i = this.count++*STAMP, d = this.data;
+          if (i >= d.length) { this.count--; return; }
+          d[i] = x; d[i+1] = y; d[i+2] = r; d[i+3] = turn;
+          d[i+4] = column; d[i+5] = row; d[i+6] = sheet;
+        }
+
+        bind(gl, unit, sheet) {
+          gl.activeTexture(gl.TEXTURE0+unit);
+          let t = this.textures.get(sheet);
+          if (t) { gl.bindTexture(gl.TEXTURE_2D,t); return; }
+          // A sheet painted anew for another window size replaces its predecessor
+          if (this.textures.size >= 8) {
+            const [old,texture] = this.textures.entries().next().value;
+            gl.deleteTexture(texture);
+            this.textures.delete(old);
+          }
+          t = gl.createTexture();
+          this.textures.set(sheet,t);
+          gl.bindTexture(gl.TEXTURE_2D,t);
+          for (const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],
+                               [gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
+          gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,sheet);
+        }
+
+        // sheets: [canvas, columns, rows], up to three
+        draw(c, sheets) {
+          if (!this.count) return;
+          const {gl} = this.gpu, {at} = this.program, {a,d,e,f} = this.view, W = c.canvas.width, H = c.canvas.height;
+          // Only the part of the picture that holds stamps is handed over
+          let x0=Infinity, y0=Infinity, x1=-Infinity, y1=-Infinity;
+          for (let i=0;i<this.count*STAMP;i+=STAMP) {
+            const x = this.data[i], y = this.data[i+1], r = this.data[i+2]*1.42;
+            if (x-r<x0) x0=x-r; if (x+r>x1) x1=x+r;
+            if (y-r<y0) y0=y-r; if (y+r>y1) y1=y+r;
+          }
+          x0 = clamp(Math.floor(x0*a+e)-1,0,W); x1 = clamp(Math.ceil(x1*a+e)+1,0,W);
+          y0 = clamp(Math.floor(y0*d+f)-1,0,H); y1 = clamp(Math.ceil(y1*d+f)+1,0,H);
+          if (x1<=x0 || y1<=y0) return;
+          const start = performance.now();
+          this.gpu.size(W,H);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          const grid = [1,1,1,1,1,1];
+          sheets.forEach(([sheet,columns,rows],i) => {
+            this.bind(gl,i,sheet);
+            grid[2*i] = columns; grid[2*i+1] = rows;
+          });
+          gl.uniform2fv(at["uGrid[0]"],grid);
+          gl.uniform4f(at.uView,a,d,e,f);
+          gl.uniform2f(at.uSize,W,H);
+          gl.uniform1f(at.uAlpha,c.globalAlpha);
+          gl.bufferSubData(gl.ARRAY_BUFFER,0,this.data,0,this.count*STAMP);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,this.count);
+          c.save();
+          c.setTransform(1,0,0,1,0,0);
+          c.globalAlpha = 1;
+          c.drawImage(this.gpu.canvas,x0,y0,x1-x0,y1-y0,x0,y0,x1-x0,y1-y0);
+          c.restore();
+          // Some browsers copy the picture through main memory on its way to the 2D canvas. That
+          // takes longer than the stamps save, so there everything is drawn in 2D from then on.
+          // The first few draws still upload their sheets and do not count.
+          if (++this.draws > 4) this.spent += performance.now()-start;
+          if (this.draws === 24) {
+            this.slow = this.spent/20 > 2;
+            this.draws = 4;
+            this.spent = 0;
+          }
+        }
+      }
+
+      /* -------------------------------------------------------------------------- */
       /*  Birds. One silhouette for all of them: the great flock in the evening sky */
       /*  and the few that later cross the meadow toward the sun.                   */
       /* -------------------------------------------------------------------------- */
@@ -7008,7 +7300,6 @@
           this.off = [0,0];     // how far the lure has drawn the flock from its own course
           this.offVel = [0,0];
           this.turnOf = 0;
-          this.cells = new Map();
         }
 
         resize(w, h) {
@@ -7026,6 +7317,10 @@
 
         gather(count) {
           this.count = count;
+          this.cells = {
+            table: this.cells?.table || new Uint16Array(1<<21), keys: new Int32Array(count),
+            first: new Uint16Array(count+1), size: new Uint16Array(count+1), flat: new Uint16Array(count),
+          };
           this.p = new Float32Array(3*count);
           this.v = new Float32Array(3*count);
           this.a = new Float32Array(3*count);
@@ -7109,14 +7404,18 @@
           this.lead(dt);
           const {p, v, a, count, cells} = this, R = FLOCK.near, t = this.time;
           // Neighbours are looked up in a grid; every bird decides anew in every second step
-          cells.clear();
-          const key = (x,y,z) => (x+64)*16384+(y+64)*128+z+64;
+          // The grid is a table of 128 x 128 x 128 cells. Birds of one cell lie next to each other in `flat`.
+          const key = (x,y,z) => ((x+64&127)<<14)|((y+64&127)<<7)|(z+64&127);
           const cx = i => Math.floor(p[3*i]/R), cy = i => Math.floor(p[3*i+1]/R), cz = i => Math.floor(p[3*i+2]/R);
+          const {table, keys, first, size, flat} = cells;
+          let used = 0;
           for (let i=0;i<count;i++) {
-            const k = key(cx(i),cy(i),cz(i));
-            const cell = cells.get(k);
-            if (cell) cell.push(i); else cells.set(k,[i]);
+            const k = keys[i] = key(cx(i),cy(i),cz(i));
+            if (!table[k]) { table[k] = ++used; size[used] = 0; }
+            size[table[k]]++;
           }
+          for (let c=1,n=0;c<=used;c++) { first[c] = n; n += size[c]; size[c] = 0; }
+          for (let i=0;i<count;i++) { const c = table[keys[i]]; flat[first[c]+size[c]++] = i; }
           // The sheet from head to tail: place, velocity, the direction it is wide in, the direction it
           // is thin in, its width, thickness and curl
           const N = 32, line = this.line ||= Array.from({length:N+1}, () => new Float32Array(15));
@@ -7152,11 +7451,11 @@
             search: for (let u=0;u<27;u++) {
               // Start in the own cell and in a different order for every bird
               const m = u ? (u*7+i)%27 : 13;
-              const cell = cells.get(key(X+m%3-1, Y+Math.floor(m/3)%3-1, Z+Math.floor(m/9)-1));
+              const cell = table[key(X+m%3-1, Y+Math.floor(m/3)%3-1, Z+Math.floor(m/9)-1)];
               if (!cell) continue;
-              const from = (i*5+u)%cell.length;
-              for (let c=0;c<cell.length && c<7;c++) {
-                const o = cell[(from+c)%cell.length];
+              const birds = size[cell], from = (i*5+u)%birds, start = first[cell];
+              for (let c=0;c<birds && c<7;c++) {
+                const o = flat[start+(from+c)%birds];
                 if (o === i) continue;
                 const k = 3*o, dx = p[k]-x, dy = p[k+1]-y, dz = p[k+2]-z, d2 = dx*dx+dy*dy+dz*dz;
                 if (d2 > R*R) continue;
@@ -7208,6 +7507,7 @@
             const cut = g>most ? most/g : 1;
             a[q] = gx*cut; a[q+1] = gy*cut; a[q+2] = gz*cut;
           }
+          for (let i=0;i<count;i++) table[keys[i]] = 0;
           for (let i=0;i<count;i++) {
             const q = 3*i;
             v[q] += a[q]*dt; v[q+1] += a[q+1]*dt; v[q+2] += a[q+2]*dt;
@@ -7286,6 +7586,7 @@
           const {p, w, h, cell} = this, base = c.getTransform();
           c.save();
           c.globalAlpha *= alpha;
+          const gpu = stamps.begin(c);
           const tilted = [];
           for (let i=0;i<this.count;i++) {
             const q = 3*i, depth = 1/(1.05+p[q+2]*2);
@@ -7298,17 +7599,20 @@
             const turn = this.bank[i]*.75;
             if (Math.abs(turn) < .16) {
               // Level birds need no transform of their own
-              c.drawImage(this.sheet, beat*cell,row*cell,cell,cell, x-r,y-r,2*r,2*r);
+              if (gpu) stamps.add(x,y,r,0,beat,row,0);
+              else c.drawImage(this.sheet, beat*cell,row*cell,cell,cell, x-r,y-r,2*r,2*r);
               continue;
             }
             tilted.push(x,y,r,row,beat,turn);
           }
           for (let k=0;k<tilted.length;k+=6) {
             const x = tilted[k], y = tilted[k+1], r = tilted[k+2], row = tilted[k+3], beat = tilted[k+4], turn = tilted[k+5];
+            if (gpu) { stamps.add(x,y,r,turn,beat,row,0); continue; }
             const cos = Math.cos(turn)*2*r/cell, sin = Math.sin(turn)*2*r/cell;
             c.setTransform(base.a*cos, base.d*sin, -base.a*sin, base.d*cos, base.a*x+base.e, base.d*y+base.f);
             c.drawImage(this.sheet, beat*cell,row*cell,cell,cell, -cell/2,-cell/2,cell,cell);
           }
+          if (gpu) stamps.draw(c,[[this.sheet,12,3]]);
           c.restore();
         }
 
@@ -9460,6 +9764,7 @@
 
       const audio = new AmbientAudio();
       const morpher = new SceneMorpher();
+      const stamps = new StampLayer();
       const calmMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
       const HOLD_DURATION = 24.0;      // two full 12 s lotus breaths
@@ -10199,6 +10504,7 @@
       // Keep entry cheap. A direct jump can also prepare its artwork synchronously.
       const warmups = [
         () => { if (soundOn) audio.init(); },
+        () => stamps.gpu.usable,
         () => { scenes[5].shore ||= scenes[5].buildShore(); },
         () => scenes[4].prepareArt(),
         () => scenes[7].prepareSand(),
