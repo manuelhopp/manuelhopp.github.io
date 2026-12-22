@@ -614,8 +614,9 @@
         }
 
         // reach: how far the rings travel (px) · flat: 1 from above, less when seen at an angle
-        add({ x, y, from = 0, reach, alpha = 0.4, dur = 3, rings = 2, flat = 1, delay = 0, width = 1.5 }) {
-          this.list.push({ x, y, from, reach, alpha, dur, rings, flat, width, t: -delay, seed: Math.random() * TAU });
+        // toward: the rings run mainly in this direction and fade to the sides
+        add({ x, y, from = 0, reach, alpha = 0.4, dur = 3, rings = 2, flat = 1, delay = 0, width = 1.5, toward = null }) {
+          this.list.push({ x, y, from, reach, alpha, dur, rings, flat, width, toward, t: -delay, seed: Math.random() * TAU });
           if (this.list.length > this.limit) this.list.shift();
         }
 
@@ -656,11 +657,34 @@
               const radius = r.from + r.reach * (1 - k * 0.17) * (1 - Math.pow(1 - p, 2.1));
               const a = r.alpha * strength * (1 - k * 0.26) * smoothstep(0, 0.10, p) * Math.pow(1 - p, 1.5);
               if (a < 0.006) continue;
-              strokeRing(ctx, r.x, r.y, radius, r.flat, rgb, a, r.width * lerp(1.15, 0.55, p), r.seed + k * 2.2);
+              const width = r.width * lerp(1.15, 0.55, p);
+              if (r.toward === null) strokeRing(ctx, r.x, r.y, radius, r.flat, rgb, a, width, r.seed + k * 2.2);
+              else strokeArc(ctx, r.x, r.y, radius, r.flat, rgb, a, width, r.toward);
             }
           }
           ctx.restore();
         }
+      }
+
+      // A ring that runs mainly in one direction: full strength there, fading softly to both sides
+      function strokeArc(ctx, x, y, radius, flat, rgb, alpha, width, toward) {
+        if (radius < 1) return;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(1, flat);
+        for (const [share, wide] of [[.16, width + Math.min(7, radius * .12)], [1, Math.max(.5, width)]]) {
+          const g = ctx.createConicGradient(toward + Math.PI, 0, 0);
+          for (let i = 0; i <= 16; i++) {
+            const off = Math.abs(i / 8 - 1); // 0 straight ahead, 1 behind
+            g.addColorStop(i / 16, `rgba(${rgb}, ${(alpha * share * (1 - smoothstep(.05, .42, off))).toFixed(4)})`);
+          }
+          ctx.strokeStyle = g;
+          ctx.lineWidth = wide;
+          ctx.beginPath();
+          ctx.arc(0, 0, radius, toward - 1.7, toward + 1.7);
+          ctx.stroke();
+        }
+        ctx.restore();
       }
 
       // One ring as three arcs of unequal length with small gaps, over a faint wash of tone
@@ -1698,6 +1722,12 @@
             this.playVoice({ freq: 587.33, type: "sine", gain: 0.022, attack: 0.35, decay: 3.4, cutoff: 1600, pan: -pan, destination: bus });
             return;
           }
+          if (kind === "petal") {
+            // A single petal: one quiet drop and a soft note
+            this.playPondDroplet(pan, this.touch, 0.022);
+            this.playVoice({ freq: 392, type: "sine", gain: 0.026, attack: 0.05, decay: 2.6, cutoff: 1200, pan, destination: this.touch });
+            return;
+          }
           if (kind === "chime") return; // the tubes report their own tones
           if (kind === "star") {
             // Shooting star: a short glassy run up the scale, drifting across with the trail
@@ -2604,8 +2634,218 @@
       }
 
       /* -------------------------------------------------------------------------- */
-      /*  Scene II · Breathing Lotus (4-2-6 Breath Rhythm on Dark Still Water)      */
+      /*  Scene II · Breathing Lotus (4-2-6-2 Breath Rhythm on Dark Still Water)    */
       /* -------------------------------------------------------------------------- */
+      // The flower is modelled in space. Every petal is a strip that leaves the middle at one angle
+      // and bends up to another; toward its tip it curls by a third one. All of them grow as the
+      // flower closes. Angles in degrees: [above the water at the base, further out, curl of the tip],
+      // for the open flower and at the end of the in-breath.
+      // len, wid: shares of the flower's size · plain: the same as a small flower on the pond
+      // (only the two inner rings exist there)
+      // tip, base: colour and opacity of the inner side · back: of the outer side
+      const LOTUS_RINGS = [
+        { count: 12, len: .350, wid: .098, open: [4, 22, -12], shut: [16, 60, 46], turn: .72, start: 0,
+          base: [142, 88, 104, .40], tip: [200, 144, 160, .62], back: [178, 108, 134, .80] },
+        { count: 12, len: .325, wid: .092, open: [10, 34, -10], shut: [27, 70, 46], turn: 1, start: Math.PI / 12,
+          base: [186, 118, 132, .54], tip: [234, 182, 190, .80], back: [206, 134, 156, .88] },
+        { count: 12, len: .295, wid: .080, open: [18, 46, -8], shut: [38, 77, 44], turn: -.9, start: 0,
+          base: [220, 148, 152, .66], tip: [249, 212, 208, .88], back: [228, 162, 176, .92] },
+        { count: 8, len: .240, wid: .066, open: [25, 52, -8], shut: [46, 81, 55], turn: 1.15, start: .18,
+          plain: { len: .310, wid: .098, open: [6, 24, -8], shut: [16, 46, 30] },
+          base: [244, 188, 168, .76], tip: [255, 236, 222, .94], back: [244, 196, 194, .95] },
+        { count: 6, len: .175, wid: .048, open: [34, 58, -8], shut: [55, 82, 56], turn: -1.3, start: .38,
+          plain: { len: .190, wid: .068, open: [14, 36, -6], shut: [28, 60, 28] },
+          base: [253, 216, 168, .84], tip: [255, 248, 236, .97], back: [252, 222, 206, .97] },
+      ];
+      const LOTUS_VIEW = .94;  // how flat the water looks to the camera above the lotus: 1 straight from above. 70 degrees up
+      const PETAL_STEPS = 20;
+      // Outline of a petal: distance from the base and half the width, as shares of length and width
+      const PETAL_SHAPE = Array.from({length: PETAL_STEPS + 1}, (_, i) => {
+        const t = i / PETAL_STEPS, q = 1 - t;
+        return [3*q*q*t*.24 + 3*q*t*t*.78 + t*t*t, 3*q*q*t + 3*q*t*t*.76];
+      });
+
+      // All petals of a ring lie on one bowl around the axis of the flower, every second one a little
+      // further inside, and the bowls of the rings lie inside one another. So no petal ever cuts
+      // through another one, however far the flower has closed.
+      // BOWL_STEPS: steps of the bowl's side view, evenly spaced from the base to a little beyond the tip
+      const BOWL_STEPS = 40, BOWL_END = 1.12;
+      // Half the angle a petal may take up around the axis, so that it never reaches the next but one
+      const petalRoom = (a, room) => a / Math.pow(1 + Math.pow(Math.abs(a) / room, 4), .25);
+
+      // The petals as curved surfaces on the graphics card. For every pixel it knows which way the
+      // petal faces there, and so its light and whether we see the inner or the outer side.
+      const PETAL_CELLS = 10; // across a petal
+      const PETAL_VERTEX = `
+        precision highp float;
+        uniform vec2 uRow[${PETAL_STEPS + 1}];   // outline of the petal: distance from the base, half the width
+        uniform vec3 uBowl[${BOWL_STEPS + 1}];   // side view of the ring's bowl: out, up, angle
+        uniform vec3 uPetal[12];                 // angle, size, 1 for the inner petals of the ring
+        uniform vec4 uForm;                      // width / length, length, depth of the hollow, room around the axis
+        uniform vec4 uBox;                       // centre and half the size of the picture, in units of the flower
+        uniform vec2 uView;
+        uniform float uHollow;
+        out vec3 vNormal;
+        out vec2 vAt;
+        void main() {
+          int cell = gl_VertexID/6, k = gl_VertexID%6;
+          int row = cell/${PETAL_CELLS} + (k==1||k==2||k==4 ? 1 : 0);
+          float v = float(cell%${PETAL_CELLS} + (k==2||k==4||k==5 ? 1 : 0))/${(PETAL_CELLS / 2).toFixed(1)} - 1.;
+          vec3 p = uPetal[gl_InstanceID];
+          float s0 = uRow[row].x, wide = uRow[row].y, b = v*wide*uForm.x;
+          float s = length(vec2(s0, b)), k_ = min(s/${BOWL_END.toFixed(2)}, .9999)*${BOWL_STEPS.toFixed(1)};
+          vec3 q = mix(uBowl[int(k_)], uBowl[int(k_)+1], fract(k_));
+          float turn = atan(b, max(s0, 1e-4))*s*uForm.y/max(q.x, 1e-4);
+          turn /= pow(1. + pow(abs(turn)/uForm.w, 4.), .25);
+          // The edges rise a little, but less than the distance to the next petal
+          float lift = uForm.z*(wide*v*v + p.z*.80)*min(1., s*1.8);
+          vec2 along = vec2(cos(q.z), sin(q.z)), up = vec2(-along.y, along.x);
+          vec2 side = (q.xy + up*lift)*p.y;      // out, up
+          float c = cos(p.x+turn), d = sin(p.x+turn);
+          vec3 at = vec3(side.x*c, side.x*d, side.y);
+          vNormal = vec3(up.x*c, up.x*d, up.y) - vec3(-d, c, 0.)*uHollow*v;
+          float near = at.y*uView.y + at.z*uView.x, scale = 1./(1.-near*.42);
+          vec2 seen = (vec2(at.x, at.y*uView.x - at.z*uView.y)*scale - uBox.xy)/uBox.zw;
+          vAt = vec2(float(row)/${PETAL_STEPS.toFixed(1)}, v);
+          gl_Position = vec4(seen.x, -seen.y, -near*1.2, 1.);
+        }`;
+      const PETAL_FRAGMENT = `
+        precision highp float;
+        uniform vec4 uBase, uTip;
+        uniform vec3 uShade;
+        uniform float uSide, uGlow, uShown, uLine;
+        in vec3 vNormal;
+        in vec2 vAt;
+        out vec4 color;
+        void main() {
+          vec3 n = normalize(vNormal)*uSide;
+          float s = vAt.x;
+          vec4 tone = mix(uBase, uTip, smoothstep(0., .72, s));
+          // Light falls from the upper left and is soft: it reaches a little around every curve
+          float light = .5 + .5*dot(n, normalize(vec3(-.42, -.34, .84)));
+          tone.rgb = mix(tone.rgb, uShade, .62*(1.-smoothstep(.22, .92, light)));
+          tone.rgb += .10*smoothstep(.86, 1., light)*(1.-tone.rgb);
+          // Deep between the petals it is darker, unless the gathered light shines through them
+          tone.rgb = mix(tone.rgb, uShade*.86, .24*(1.-smoothstep(0., .42, s)));
+          tone.rgb = mix(tone.rgb, vec3(1., .80, .58), uGlow*(1.-smoothstep(.05, .80, s)));
+          // Fine veins and a pale rim
+          float fan = vAt.y*4.6, vein = abs(fract(fan)-.5)*2.;
+          tone.rgb += .022*smoothstep(1.-1.6*fwidth(fan)-.10, 1., vein)*smoothstep(.06,.3,s)*(1.-smoothstep(.6,.95,s));
+          float edge = fwidth(vAt.y)*uLine;
+          tone.rgb = mix(tone.rgb, vec3(1., .955, .925), .30*smoothstep(1.-edge*1.8, 1.-edge*.4, abs(vAt.y)));
+          color = vec4(min(tone.rgb, 1.), 1.)*tone.a*uShown;
+        }`;
+      // The middle of the flower: a golden seed pod with its pits, and around it the stamens
+      // [distance from the axis, height] of the pod's outline, from its foot to the middle of its top
+      const POD_SHAPE = [[.0200, 0], [.0245, .012], [.0300, .026], [.0340, .036], [.0352, .0415], [.0338, .0455], [.0300, .0472], [.0160, .0482], [0, .0486]];
+      const POD_SIDES = 40;
+      const STAMENS = Array.from({length: 66}, (_, i) => {
+        const whorl = i % 3, chance = k => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };
+        return {
+          angle: i * 2.39996 + .30 * (chance(1) - .5),
+          len: [.047, .058, .067][whorl] * (.88 + .24 * chance(2)),
+          lean: [.34, .72, 1.08][whorl] + .26 * (chance(3) - .5), // away from the axis, for the open flower
+          tone: chance(4), phase: chance(5) * TAU,
+        };
+      });
+      const POD_VERTEX = `
+        precision highp float;
+        uniform vec2 uPod[${POD_SHAPE.length}];
+        uniform vec4 uBox;
+        uniform vec2 uView;
+        uniform float uTall, uTurn;
+        out vec3 vNormal;
+        out vec2 vTop;
+        void main() {
+          int cell = gl_VertexID/6, k = gl_VertexID%6;
+          int row = cell/${POD_SIDES} + (k==1||k==2||k==4 ? 1 : 0);
+          float a = float(cell%${POD_SIDES} + (k==2||k==4||k==5 ? 1 : 0))/${POD_SIDES}.*6.283185307;
+          vec2 p = uPod[row]*vec2(1., uTall);
+          vec2 d = (uPod[min(row+1,${POD_SHAPE.length - 1})] - uPod[max(row-1,0)])*vec2(1., uTall);
+          vec2 n = normalize(vec2(d.y, -d.x)+vec2(0.,1e-5));
+          vec3 at = vec3(p.x*cos(a), p.x*sin(a), p.y);
+          vNormal = vec3(n.x*cos(a), n.x*sin(a), n.y);
+          vTop = p.x/.0352*vec2(cos(a-uTurn), sin(a-uTurn));
+          float near = at.y*uView.y + at.z*uView.x, scale = 1./(1.-near*.42);
+          vec2 seen = (vec2(at.x, at.y*uView.x - at.z*uView.y)*scale - uBox.xy)/uBox.zw;
+          gl_Position = vec4(seen.x, -seen.y, -near*1.2, 1.);
+        }`;
+      const POD_FRAGMENT = `
+        precision highp float;
+        uniform float uGlow;
+        in vec3 vNormal;
+        in vec2 vTop;
+        out vec4 color;
+        void main() {
+          vec3 n = normalize(vNormal);
+          float r = length(vTop), top = smoothstep(.35, .85, n.z);
+          float light = .5 + .5*dot(n, normalize(vec3(-.42, -.34, .84)));
+          vec3 c = mix(vec3(.96,.74,.50), vec3(1.,.91,.64), smoothstep(.25, .95, light));
+          // Fine furrows run down the side
+          c *= 1. - .05*(1.-top)*(.5+.5*sin(atan(vTop.y,vTop.x)*26.));
+          // The pits: one in the middle, then rings of six and twelve, each with a pale seed
+          float d = r;
+          for (int i=1;i<3;i++) {
+            float count = i==1 ? 6. : 12., at = i==1 ? .39 : .73, step_ = 6.283185307/count;
+            float a = atan(vTop.y,vTop.x) + (i==1 ? .3 : 0.), near = (floor(a/step_)+.5)*step_ - (i==1 ? .3 : 0.);
+            d = min(d, length(vTop - at*vec2(cos(near), sin(near))));
+          }
+          float soft = max(fwidth(vTop.x)+fwidth(vTop.y), .02);
+          float pit = 1.-smoothstep(.120, .120+soft, d), seed = 1.-smoothstep(.078, .078+soft, d);
+          c = mix(c, vec3(.95,.69,.42), .55*pit*top);
+          c = mix(c, mix(vec3(1.,.89,.62), vec3(1.,.985,.90), 1.-smoothstep(0., .075, d)), seed*top);
+          // It shines from within, brightest in the middle
+          c = mix(c, vec3(1.,.975,.86), (.20 + .16*uGlow) + .42*exp(-r*r*2.6));
+          color = vec4(c, 1.);
+        }`;
+      // Stamens are drawn in the plane of the picture: a thin curved thread with its pollen sac
+      const STAMEN_ROWS = 26;
+      const STAMEN_VERTEX = `
+        precision highp float;
+        uniform vec4 uLine[${STAMENS.length}], uTip[${STAMENS.length}]; // foot and bend; tip, tone, how far we look along it
+        uniform vec4 uBox;
+        uniform vec3 uShift;                     // offset of the shadow, size of a pixel
+        out vec3 vAt;
+        out vec2 vSide;
+        flat out float vWide;
+        void main() {
+          float t = float(gl_VertexID>>1)/${STAMEN_ROWS}., v = gl_VertexID%2==0 ? -1. : 1.;
+          vec4 a = uLine[gl_InstanceID], b = uTip[gl_InstanceID];
+          vec2 p = mix(mix(a.xy,a.zw,t), mix(a.zw,b.xy,t), t);
+          vec2 d = mix(a.zw-a.xy, b.xy-a.zw, t); d /= max(length(d), 1e-5);
+          float along = clamp((t-.70)/.26, 0., 1.), sac = pow(max(0.,sin(3.14159*pow(along,.85))), .62);
+          float wide = mix(.00100*(1.-.25*t), .0036, sac);
+          wide = max(wide, uShift.z*.55) + uShift.z*.5;
+          vec2 n = vec2(-d.y, d.x);
+          p += n*v*wide + uShift.xy;
+          vAt = vec3(t, v, b.z);
+          vSide = n;
+          vWide = uShift.z;
+          vec2 seen = (p - uBox.xy)/uBox.zw;
+          gl_Position = vec4(seen.x, -seen.y, 0., 1.);
+        }`;
+      const STAMEN_FRAGMENT = `
+        precision highp float;
+        uniform float uShown, uShadow;
+        in vec3 vAt;
+        in vec2 vSide;
+        out vec4 color;
+        float grain(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+        void main() {
+          float t = vAt.x, v = vAt.y;
+          float a = 1.-smoothstep(1.-min(1.,fwidth(v)*1.1), 1., abs(v));
+          if (uShadow > 0.) { color = vec4(.80,.47,.44,1.)*a*uShadow*uShown*smoothstep(0.,.25,t); return; }
+          float light = .5 + .5*v*dot(vSide, normalize(vec2(-.6,-.8)));
+          vec3 thread = mix(vec3(1.,.90,.66), vec3(1.,.97,.87), t);
+          vec3 sac = mix(vec3(.985,.77,.48), vec3(1.,.93,.70), smoothstep(.05,.80,light));
+          sac = mix(sac, vec3(1.,.84,.56), .30*vAt.z);
+          sac *= 1. - .045*exp(-v*v*22.);                       // the seam between its two halves
+          sac += .045*(grain(floor(vec2(t*70., v*3.+3.))+vAt.z*9.)-.45); // grains of pollen
+          vec3 c = mix(thread*mix(.86,1.05,light), sac, smoothstep(.71,.75,t));
+          c = mix(c, vec3(1.,.97,.88), smoothstep(.93,.965,t));
+          color = vec4(clamp(c,0.,1.), 1.)*a*uShown;
+        }`;
+
       class BreathingLotusScene {
         constructor() {
           this.numeral = "II";
@@ -2615,15 +2855,25 @@
           this.h = 1;
           this.time = 0;
           this.breathTime = 0;
-          this.cycle = 12.0; // 4s inhale · 2s hold · 6s exhale
+          this.cycle = 14.0; // 4s inhale · 2s hold · 6s exhale · 2s rest
           this.motes = [];
           this.water = new Ripples();
           this.pulse = 0;
           this.pulseVel = 0;
           this.lastCycle = 0;
-          this.petalHits = [];
-          this.petalOutline = new Path2D();
-          this.tracePetal(this.petalOutline,1,1);
+          this.petalHits = []; // outlines of the petals as last drawn, the front ones last
+          this.heart = {y: 0, r: 0};
+          this.gpu = new GLCanvas(gl => {
+            this.petalProgram = glProgram(gl, PETAL_VERTEX, PETAL_FRAGMENT);
+            this.podProgram = glProgram(gl, POD_VERTEX, POD_FRAGMENT);
+            this.stamenProgram = glProgram(gl, STAMEN_VERTEX, STAMEN_FRAGMENT);
+            gl.bindVertexArray(gl.createVertexArray());
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.enable(gl.DEPTH_TEST);
+            gl.depthFunc(gl.LEQUAL);
+            gl.clearColor(0,0,0,0);
+          }, {antialias: true, depth: true});
           this.wobbles = new Map();
           this.seeded = false;
         }
@@ -2633,64 +2883,117 @@
           this.h = Math.max(1, h);
           if (!this.seeded) {
             this.seeded = true;
-            // 58 golden pollen motes; each one becomes a lantern or an ember in Scene III
-            for (let i = 0; i < 58; i++) {
+            // Golden pollen in the air. The first ones become the lanterns and embers of Scene III and
+            // so begin near the flower. `far`: 0 beside the flower, 1 beyond the edge of the picture
+            for (let i = 0; i < 170; i++) {
+              const far = (i * 0.7548777 + 0.31) % 1;
               this.motes.push({
-                angle: (i / 58) * TAU + (Math.random() - 0.5) * 0.14,
-                dist: 0.16 + Math.pow(Math.random(), 0.72) * 0.36,
-                speed: (0.04 + Math.random() * 0.055) * (Math.random() < 0.5 ? 1 : -1),
-                size: 1.2 + Math.random() * 2.0,
-                alpha: 0.42 + Math.random() * 0.54,
+                angle: i * 2.399963 + (Math.random() - 0.5) * 0.5,
+                far: i < 31 ? far * 0.62 : far,
+                speed: 0.016 + Math.random() * 0.016, // all drift the same way round, very slowly
+                size: 1.0 + Math.pow(Math.random(), 1.6) * 2.3,
+                alpha: 0.40 + Math.random() * 0.54,
                 twinkle: Math.random() * TAU,
               });
             }
           }
         }
 
-        // Smooth 0..1 breath envelope for 4-2-6 meditative rhythm
-        getBreath() {
-          const t = this.breathTime % this.cycle;
-          if (t < 4.0) return easeInOutSine(t / 4.0);
+        // The breath: 4 s in, 2 s hold, 6 s out, 2 s rest. 0: lungs empty · 1: full.
+        // The movement sets in and ends softly but soon runs evenly, so that every change can be felt
+        getBreath(later = 0) {
+          const t = (((this.breathTime - later) % this.cycle) + this.cycle) % this.cycle;
+          const glide = (x, soft) => {
+            const v = 1 / (1 - soft);
+            return x < soft ? v*x*x/(2*soft) : x > 1 - soft ? 1 - v*(1-x)*(1-x)/(2*soft) : v*(x - soft/2);
+          };
+          if (t < 4.0) return glide(t / 4.0, .30);
           if (t < 6.0) return 1.0;
-          return 1.0 - easeInOutSine((t - 6.0) / 6.0);
+          if (t < 12.0) return 1.0 - glide((t - 6.0) / 6.0, .27);
+          return 0.0; // the open flower rests before the next breath
         }
 
-        petalRadius() {
-          return subjectSize(this.w, this.h) * lerp(0.24, 0.34, this.getBreath());
-        }
+        // 1: open · 0: closed as far as it goes. It closes with the in-breath and opens with the out-breath
+        getOpen() { return 1 - this.getBreath(); }
 
-        wobblePetal(x,y) {
-          // Test front to back in each petal's own rotating frame.
-          for (let i=this.petalHits.length-1;i>=0;i--) {
-            const {angle,len,wid}=this.petalHits[i];
-            const c=Math.cos(angle), s=Math.sin(angle);
-            const u=(x*c+y*s)/len, v=(y*c-x*s)/wid;
-            if (u<=0 || u>1 || Math.abs(v)>1) continue;
-            ctx.save();
-            ctx.resetTransform();
-            const hit=ctx.isPointInPath(this.petalOutline,u,v);
-            ctx.restore();
-            if (hit) {
-              this.wobbles.set(i,this.time);
-              return true;
-            }
+        // The flower rises toward the upper edge of the picture, so it stands a little below the middle
+        centreY() { return this.h * .5 + subjectSize(this.w, this.h) * .05; }
+
+        // Side view of a petal of this ring: how far out and how high each step lies, and how steep
+        profile(ring, detail = 1, open = this.getOpen()) {
+          const {plain} = ring, mix = (a, b) => plain ? lerp(b, a, detail) : a;
+          // The outer rings unfold from lying flat beneath the small flower
+          const rise = plain ? 1 : lerp(.12, 1, detail);
+          const at = i => lerp(mix(ring.shut[i], plain?.shut[i]), mix(ring.open[i], plain?.open[i]), open) * rise * Math.PI / 180;
+          const len = mix(ring.len, plain?.len), a = at(0), b = at(1), curl = at(2);
+          const angle = s => a + (b - a) * Math.pow(s, 1.25) + curl * Math.pow(s, 3.2);
+          const wid = mix(ring.wid, plain?.wid) * lerp(.80, .97, open), bowl = [[0, 0, a]], step = BOWL_END / BOWL_STEPS;
+          for (let i = 1, x = 0, z = 0; i <= BOWL_STEPS; i++) {
+            const e = angle(Math.min(1, (i - .5) * step));
+            x += Math.cos(e) * step * len;
+            z += Math.sin(e) * step * len;
+            bowl.push([x, z, angle(Math.min(1, i * step))]);
           }
-          return false;
+          const onBowl = s => {
+            const k = Math.min(s / BOWL_END, .9999) * BOWL_STEPS, i = Math.floor(k), p = bowl[i], q = bowl[i + 1];
+            return [lerp(p[0], q[0], k - i), lerp(p[1], q[1], k - i), lerp(p[2], q[2], k - i)];
+          };
+          const hollow = wid * lerp(.17, .10, open), room = TAU / ring.count * .94;
+          // The middle line of the petal and its edge: out, up, angle there, height of its place above
+          // the bowl for the outer and for the inner petals, and how far around the axis it lies
+          const place = (s0, wide) => {
+            const b = wide * wid / len, s = Math.hypot(s0, b), [o, z, e] = onBowl(s);
+            const turn = petalRoom(Math.atan2(b, Math.max(s0, 1e-4)) * s * len / Math.max(o, 1e-4), room);
+            return {o, z, e, turn, lift: [0, .80].map(more => hollow * (wide + more) * Math.min(1, s * 1.8))};
+          };
+          return {bowl, len, wid, hollow, room, mid: PETAL_SHAPE.map(([s]) => place(s, 0)), edge: PETAL_SHAPE.map(([s, w]) => place(s, w))};
         }
 
-        // The centre dips the flower. A petal moves independently.
-        interact(x, y) {
-          const cx = this.w * 0.5;
-          const cy = this.h * 0.5;
-          const pr = this.petalRadius();
-          if (Math.hypot(x - cx, y - cy) < pr * 1.06) {
-            const reach = subjectSize(this.w, this.h) * 0.46;
-            this.water.add({ x: cx, y: cy, from: pr * 0.86, reach, alpha: 0.50, dur: 4.6, rings: 3 });
-            this.water.add({ x: cx, y: cy, from: pr * 0.86, reach: reach * 0.7, alpha: 0.26, dur: 4.2, rings: 2, delay: 0.9 });
-            if (Math.hypot(x-cx,y-cy)<pr*.10 || !this.wobblePetal(x-cx,y-cy)) this.pulseVel -= 2.1;
+        // Where the flower ends on the water
+        petalRadius() {
+          return subjectSize(this.w, this.h) * Math.max(...this.profile(LOTUS_RINGS[0]).mid.map(p => p.o));
+        }
+
+        // The petal in front at this place of the picture, measured from the middle of the flower
+        petalAt(x,y) {
+          for (let i=this.petalHits.length-1;i>=0;i--) {
+            const {line}=this.petalHits[i];
+            let inside=false;
+            for (let a=0,b=line.length-1;a<line.length;b=a++) {
+              const [x0,y0]=line[a], [x1,y1]=line[b];
+              if ((y0>y)!==(y1>y) && x<(x1-x0)*(y-y0)/(y1-y0)+x0) inside=!inside;
+            }
+            if (inside) return this.petalHits[i];
+          }
+          return null;
+        }
+
+        // The centre dips the whole flower and sends wide rings over the water. A single petal only
+        // trembles and lets two faint rings go from its base. x, y: from the middle of the flower
+        touchFlower(x, y) {
+          const cx = this.w * 0.5, cy = this.centreY(), m = subjectSize(this.w, this.h);
+          const pr = this.petalRadius(), heart = this.heart;
+          if (Math.hypot(x, y - heart.y) < Math.max(20, heart.r)) {
+            const reach = m * 0.46;
+            this.water.add({ x: cx, y: cy, from: pr * 0.86, reach, alpha: 0.50, dur: 4.6, rings: 3, flat: LOTUS_VIEW });
+            this.water.add({ x: cx, y: cy, from: pr * 0.86, reach: reach * 0.7, alpha: 0.26, dur: 4.2, rings: 2, delay: 0.9, flat: LOTUS_VIEW });
+            this.pulseVel -= 2.1;
             return "flower";
           }
-          this.water.add({ x, y, reach: subjectSize(this.w, this.h) * 0.30, alpha: 0.46, dur: 3.6, rings: 3 });
+          const petal = this.petalAt(x, y);
+          if (petal) this.wobbles.set(petal.id, this.time);
+          // The movement reaches the water where the petal grows out of the flower. From there the
+          // rings run out beneath it, gently, and mainly in the direction in which it points
+          const a = petal ? petal.angle : Math.atan2(y, x);
+          this.water.add({ x: cx + Math.cos(a) * m * 0.045, y: cy + Math.sin(a) * m * 0.045 * LOTUS_VIEW,
+            from: m * 0.23, reach: m * 0.19, alpha: 0.40, dur: 3.4, rings: 2, width: 1.1, flat: LOTUS_VIEW, toward: a });
+          return "petal";
+        }
+
+        interact(x, y) {
+          const dx = x - this.w * 0.5, dy = y - this.centreY();
+          if (this.petalAt(dx, dy) || Math.hypot(dx, dy / LOTUS_VIEW) < this.petalRadius() * 1.06) return this.touchFlower(dx, dy);
+          this.water.add({ x, y, reach: subjectSize(this.w, this.h) * 0.30, alpha: 0.46, dur: 3.6, rings: 3, flat: LOTUS_VIEW });
           return "water";
         }
 
@@ -2709,133 +3012,330 @@
           this.breathTime+=dt*rate;
           for (const mt of this.motes) {
             mt.angle += mt.speed * dt;
-            mt.twinkle += dt * 1.4;
+            mt.twinkle += dt * 0.8;
           }
           // Damped spring for the dip of the flower
           this.pulseVel += (-34 * this.pulse - 4.2 * this.pulseVel) * dt;
           this.pulse += this.pulseVel * dt;
           // Each exhale lets one very soft ring go
-          const c = Math.floor((this.breathTime + 6) / this.cycle);
+          const c = Math.floor((this.breathTime + this.cycle - 6) / this.cycle);
           if (c !== this.lastCycle) {
             this.lastCycle = c;
-            this.water.add({ x: this.w * 0.5, y: this.h * 0.5, from: this.petalRadius() * 0.9, reach: subjectSize(this.w, this.h) * 0.34, alpha: 0.17, dur: 5.5, rings: 2, width: 1.2 });
+            this.water.add({ x: this.w * 0.5, y: this.centreY(), from: this.petalRadius() * 0.9, reach: subjectSize(this.w, this.h) * 0.34, alpha: 0.26, dur: 6, rings: 2, width: 1.2, flat: LOTUS_VIEW });
           }
           this.water.update(dt);
         }
 
-        tracePetal(ctx,len,wid) {
-          ctx.moveTo(0, 0);
-          ctx.bezierCurveTo(len * 0.24, -wid, len * 0.78, -wid * 0.76, len, 0);
-          ctx.bezierCurveTo(len * 0.78, wid * 0.76, len * 0.24, wid, 0, 0);
-        }
-
-        drawPetal(ctx, len, wid, innerColor, outerColor, rimColor) {
-          ctx.beginPath();
-          this.tracePetal(ctx,len,wid);
-          const g = ctx.createLinearGradient(0, 0, len, 0);
-          g.addColorStop(0.0, innerColor);
-          g.addColorStop(0.62, outerColor);
-          g.addColorStop(1.0, outerColor);
-          ctx.fillStyle = g;
-          ctx.fill();
-          ctx.strokeStyle = rimColor;
-          ctx.lineWidth = Math.min(0.85, len * 0.012);
-          ctx.stroke();
-
-          // Fine veins fanning from the base
-          if (len < 60) return;
-          ctx.strokeStyle = "rgba(255, 248, 238, 0.13)";
-          ctx.lineWidth = Math.min(0.6, len * 0.008);
-          ctx.beginPath();
-          for (const k of [-0.42, 0, 0.42]) {
-            ctx.moveTo(len * 0.10, 0);
-            ctx.quadraticCurveTo(len * 0.46, wid * k, len * 0.86, wid * k * 0.42);
-          }
-          ctx.stroke();
-        }
-
-        // The flower alone, centred on the current origin.
+        // The flower alone, its middle on the water at the current origin.
         // detail 0: a plain flower of 8 + 6 petals, calm at small size · detail 1: the full lotus.
-        // In between, those petals draw inward while the outer rings unfold behind them
-        drawFlower(ctx, m, detail = 1) {
-          const breath = this.getBreath();
-          const slowRot = this.time * 0.032;
-          ctx.save();
-          const dip = 1 + clamp(this.pulse, -0.5, 0.5) * 0.22;
-          ctx.scale(dip, dip);
+        // In between, those petals draw inward while the outer rings unfold behind them.
+        // view: 1 seen straight from above, less from the side · rot: turned by this angle
+        drawFlower(ctx, m, detail = 1, view = LOTUS_VIEW, rot = 0) {
+          const open = this.getOpen(), slowRot = this.time * 0.032;
+          const cosV = view, sinV = Math.sqrt(Math.max(0, 1 - view * view));
+          const dip = 1 + clamp(this.pulse, -0.5, 0.5) * 0.22, size = m * dip;
+          // From space to the picture, with a little perspective: what rises comes closer
+          const project = (x, y, z) => {
+            const k = size / (1 - (y * sinV + z * cosV) * .42);
+            return [x * k, (y * cosV - z * sinV) * k];
+          };
+          const petals = [], rings = [];
+          let id = 0;
+          LOTUS_RINGS.forEach((ring, n) => {
+            const first = id;
+            id += ring.count;
+            if (!ring.plain && detail < 0.01) return;
+            const shape = this.profile(ring, detail, open);
+            const shown = ring.plain ? 1 : detail, grow = ring.plain ? 1 : lerp(0.70, 1, detail);
+            const own = [];
+            for (let i = 0; i < ring.count; i++) {
+              const curl = Math.sin(i * 2.399 + ring.count) * detail;
+              const age = this.time - (this.wobbles.get(first + i) ?? -Infinity);
+              const wobble = age < 1.6 ? .105 * Math.sin(age * 13) * Math.exp(-2.6 * age) : 0;
+              const angle = rot + slowRot * ring.turn + ring.start + i / ring.count * TAU + .012 * curl + wobble * detail;
+              const c = Math.cos(angle), q = Math.sin(angle), len = grow * (1 + .006 * curl), over = i % 2;
+              const left = [], mid = [], right = [];
+              // Up to `fold` we look at the inner side of the petal, beyond it at the outer side
+              let fold = PETAL_STEPS;
+              for (let k = 0; k <= PETAL_STEPS; k++) {
+                const m = shape.mid[k], side = shape.edge[k];
+                if (fold === PETAL_STEPS && Math.cos(m.e) * cosV - Math.sin(m.e) * sinV * q < 0) fold = k;
+                const at = ({o, z, e, lift}, a) => {
+                  const x = (o - Math.sin(e) * lift[over]) * len;
+                  return project(x * Math.cos(a), x * Math.sin(a), (z + Math.cos(e) * lift[over]) * len);
+                };
+                left.push(at(side, angle - side.turn));
+                right.push(at(side, angle + side.turn));
+                mid.push(at(m, angle));
+              }
+              // Every second petal of a ring lies inside its two neighbours
+              own.push({id: first + i, n, ring, shown, angle, len, over, q, c, fold, left, mid, right, e: shape.mid[PETAL_STEPS >> 1].e});
+            }
+            own.sort((a, b) => a.over - b.over);
+            petals.push(...own);
+            rings.push({ring, shape, shown, petals: own});
+          });
 
-          const layers = [
-            { count: 12, len: m * lerp(0.24, 0.34, breath), wid: m * lerp(0.068, 0.098, breath), rot: slowRot * 0.72,
-              inner: "rgba(132, 86, 98, 0.24)", outer: "rgba(186, 134, 146, 0.42)", rim: "rgba(255, 234, 232, 0.14)" },
-            { count: 12, len: m * lerp(0.21, 0.305, breath), wid: m * lerp(0.066, 0.092, breath), rot: slowRot + Math.PI / 12,
-              inner: "rgba(178, 120, 128, 0.32)", outer: "rgba(232, 182, 186, 0.60)", rim: "rgba(255, 238, 232, 0.24)" },
-            { count: 12, len: m * lerp(0.175, 0.258, breath), wid: m * lerp(0.056, 0.080, breath), rot: -slowRot * 0.9,
-              inner: "rgba(218, 156, 152, 0.40)", outer: "rgba(248, 214, 206, 0.72)", rim: "rgba(255, 244, 232, 0.28)" },
-            { count: 8, core: true, len: m * lerp(lerp(0.265, 0.30, breath), lerp(0.132, 0.194, breath), detail), wid: m * lerp(0.098, lerp(0.044, 0.066, breath), detail), rot: slowRot * 1.15 + 0.18,
-              inner: lerpRGB([226, 150, 162], [242, 194, 166], detail, lerp(1, 0.48, detail)), outer: lerpRGB([250, 216, 216], [255, 240, 222], detail, lerp(1, 0.84, detail)), rim: "rgba(255, 250, 238, 0.32)" },
-            { count: 6, core: true, len: m * lerp(0.175, lerp(0.086, 0.132, breath), detail), wid: m * lerp(0.068, lerp(0.032, 0.048, breath), detail), rot: -slowRot * 1.3 + 0.38,
-              inner: lerpRGB([246, 206, 190], [252, 220, 162], detail, lerp(1, 0.60, detail)), outer: lerpRGB([255, 244, 238], [255, 252, 240], detail, lerp(1, 0.94, detail)), rim: "rgba(255, 254, 244, 0.42)" },
-          ];
-          const base = ctx.globalAlpha;
-          this.petalHits.length=0;
-          for (const lay of layers) {
-            if (!lay.core) {
-              if (detail < 0.01) continue;
-              ctx.globalAlpha = base * detail;
-              lay.len *= lerp(0.70, 1, detail);
-            } else ctx.globalAlpha = base;
-            for (let i = 0; i < lay.count; i++) {
-              ctx.save();
-              const curl=Math.sin(i*2.399+lay.count)*detail;
-              const id=this.petalHits.length;
-              const age=this.time-(this.wobbles.get(id) ?? -Infinity);
-              const wobble=age<1.6 ? .105*Math.sin(age*13)*Math.exp(-2.6*age) : 0;
-              const angle=lay.rot + (i / lay.count) * TAU + .012*curl + wobble*detail;
-              const len=lay.len*(1+.018*curl), wid=lay.wid*(1-.025*curl);
-              this.petalHits.push({angle,len:len*dip,wid:wid*dip});
-              ctx.rotate(angle);
-              ctx.globalAlpha*=.98+.02*curl;
-              this.drawPetal(ctx,len,wid,lay.inner,lay.outer,lay.rim);
-              ctx.restore();
+          // The outlines, for touches: the front ones last
+          const facing = petals.filter(p => p.fold < PETAL_STEPS).sort((a, b) => b.n - a.n || b.over - a.over);
+          this.petalHits.length = 0;
+          for (const p of petals) if (p.fold > 0) this.petalHits.push({id: p.id, angle: p.angle, line: this.outline(p, 0, p.fold)});
+          for (const p of facing) this.petalHits.push({id: p.id, angle: p.angle, line: this.outline(p, p.fold, PETAL_STEPS)});
+
+          // The middle: the seed pod, and the stamens around its foot. They lean outward in the open
+          // flower and gather around the pod as it closes; the air always moves them a little
+          const base = ctx.globalAlpha, tall = lerp(.45, 1, detail), turn = rot - slowRot * 1.4;
+          this.heart = {y: project(0, 0, .046 * tall)[1], r: size * .078};
+          const coreY = this.heart.y, unit = (x, y, z) => project(x, y, z).map(v => v / size);
+          const stamens = STAMENS.map(({angle, len, lean, tone, phase}) => {
+            const a = angle + turn, air = Math.sin(this.time * 1.1 + phase);
+            const e = lean * lerp(.44, 1, open) + .030 * air + clamp(this.pulse, -.5, .5) * .35, c = Math.cos(a), q = Math.sin(a);
+            const at = (o, z) => unit(o * c - .0012 * air * q, o * q + .0012 * air * c, z);
+            const tip = e * 1.35 - .85 * detail * (1 - open); // the upper half curls inward with the petals
+            const foot = lerp(.034, .014, open) * tall; // they grow out of the innermost bowl
+            const o1 = .024 + Math.sin(e * .55) * len * .55, z1 = foot + Math.cos(e * .55) * len * .55;
+            return {q, tone, line: [...unit(.024 * c, .024 * q, foot), ...at(o1, z1)],
+              tip: at(o1 + Math.sin(tip) * len * .47, z1 + Math.cos(tip) * len * .47)};
+          }).sort((a, b) => a.q - b.q);
+          const middle = {stamens, tall, turn, behind: stamens.findIndex(s => s.q > 0)};
+
+          ctx.save();
+          if (!this.modelFlower(ctx, size, rings, middle, detail, cosV, sinV, open)) {
+            ctx.lineJoin = "round";
+            for (const p of petals) if (p.fold > 0) this.drawPetal(ctx, p, 0, p.fold, base, size);
+            this.drawMiddle(ctx, size, middle, base, detail, project, cosV);
+            // The petals in front whose outer side faces us: the inner rings first, the outer petals last
+            for (const p of facing) this.drawPetal(ctx, p, p.fold, PETAL_STEPS, base, size, true);
+          }
+          ctx.globalCompositeOperation = "screen";
+          ctx.globalAlpha = base * lerp(.60, .56, detail);
+          const coreR = size * .11;
+          ctx.drawImage(glowSprites.amber, -coreR, coreY - coreR, coreR * 2, coreR * 2);
+          // The light of the pod itself: a wide warm veil over the stamens and a pale heart
+          for (const [sprite, wide, strong] of [["amber", .165, .50], ["ivory", .080, .62]]) {
+            const g = size * wide * lerp(.55, 1, detail);
+            ctx.globalAlpha = base * strong * lerp(.4, 1, detail);
+            ctx.drawImage(glowSprites[sprite], -g, coreY - g, 2 * g, 2 * g);
+          }
+          // As the flower closes, its golden light gathers inside and shines through the petals
+          if (open < 1) {
+            const g = size * .20, y = project(0, 0, .09)[1];
+            ctx.globalAlpha = base * .46 * (1 - open);
+            ctx.drawImage(glowSprites.amber, -g, y - g, 2 * g, 2 * g);
+          }
+          ctx.restore();
+        }
+
+        // The petals on the graphics card. Returns false where that is not possible
+        modelFlower(ctx, size, rings, middle, detail, cosV, sinV, open) {
+          if (!this.gpu.usable) return false;
+          const {gl, canvas} = this.gpu, m = ctx.getTransform(), level = !m.b && !m.c;
+          // The picture holds the whole flower, at the resolution of the canvas
+          const box = [0, -.04, .47, .47], sharp = Math.min(Math.hypot(m.a, m.b), 1900 / (size * .94));
+          const W = Math.ceil(2 * box[2] * size * sharp) + 2, H = Math.ceil(2 * box[3] * size * sharp) + 2;
+          // Its corner lies on a whole pixel, so that nothing is blurred
+          const cornerX = (box[0] - box[2]) * size, cornerY = (box[1] - box[3]) * size;
+          const px = Math.floor(m.e + cornerX * m.a), py = Math.floor(m.f + cornerY * m.d);
+          const sx = level ? sharp * m.a / Math.abs(m.a) : sharp;
+          if (level && sx < 0) return false;
+          const x0 = level ? (px - m.e) / sharp / size : cornerX / size, y0 = level ? (py - m.f) / sharp / size : cornerY / size;
+          const half = [W / sharp / size / 2, H / sharp / size / 2];
+          // The flower uses the upper left corner of the canvas. It changes size in steps, not with
+          // every frame of a camera move, but does not stay large for the small flower on the pond:
+          // some browsers copy all of it
+          if (canvas.width < W || canvas.height < H || canvas.width > 2 * W + 128) {
+            canvas.width = Math.ceil(W / 128) * 128;
+            canvas.height = Math.ceil(H / 128) * 128;
+          }
+          gl.viewport(0, canvas.height - H, W, H);
+          gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+          const frame = at => {
+            gl.uniform4f(at.uBox, x0 + half[0], y0 + half[1], half[0], half[1]);
+            gl.uniform2f(at.uView, cosV, sinV);
+          };
+          const {p, at} = this.petalProgram, unit = ([r, g, b, a]) => [r / 255, g / 255, b / 255, a];
+          const pass = ({ring, shape, shown, petals}, outer) => {
+            const {bowl, len, wid, hollow, room} = shape;
+            gl.uniform2fv(at["uRow[0]"], PETAL_SHAPE.flat());
+            gl.uniform3fv(at["uBowl[0]"], bowl.flat());
+            gl.uniform4f(at.uForm, wid / len, len, hollow, room);
+            // What lies further back comes first
+            const order = outer ? [...petals].sort((a, b) => b.over - a.over) : petals;
+            gl.uniform3fv(at["uPetal[0]"], order.flatMap(q => [q.angle, q.len, q.over]));
+            gl.uniform4fv(at.uBase, unit(outer ? ring.back : ring.base));
+            gl.uniform4fv(at.uTip, unit(outer ? ring.back.map((v, i) => lerp(v, ring.tip[i], .55)) : ring.tip));
+            gl.uniform1f(at.uHollow, lerp(.75, .42, open));
+            gl.uniform1f(at.uShown, shown);
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6 * PETAL_CELLS * PETAL_STEPS, petals.length);
+          };
+          gl.enable(gl.CULL_FACE);
+          gl.useProgram(p);
+          frame(at);
+          gl.uniform3f(at.uShade, .70, .37, .49);
+          gl.uniform1f(at.uLine, clamp(size * sharp / 700, .5, 1.6));
+          // First every inner side that we see, from the outer ring to the innermost
+          gl.cullFace(gl.FRONT);
+          gl.uniform1f(at.uSide, 1);
+          gl.uniform1f(at.uGlow, .30 * (1 - open));
+          for (const ring of rings) pass(ring, false);
+          // Then what stands in the middle
+          gl.disable(gl.CULL_FACE);
+          gl.disable(gl.DEPTH_TEST);
+          const {stamens, tall, turn, behind} = middle, st = this.stamenProgram, pod = this.podProgram;
+          const threads = (from, to, shadow) => {
+            const own = stamens.slice(from, to);
+            if (!own.length || detail < .01) return;
+            gl.useProgram(st.p);
+            gl.uniform4f(st.at.uBox, x0 + half[0], y0 + half[1], half[0], half[1]);
+            gl.uniform4fv(st.at["uLine[0]"], own.flatMap(s => s.line));
+            gl.uniform4fv(st.at["uTip[0]"], own.flatMap(s => [...s.tip, s.tone, 0]));
+            gl.uniform3f(st.at.uShift, shadow ? .0030 : 0, shadow ? .0055 : 0, 1 / (size * sharp));
+            gl.uniform1f(st.at.uShown, detail);
+            gl.uniform1f(st.at.uShadow, shadow);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * STAMEN_ROWS + 2, own.length);
+          };
+          threads(0, stamens.length, .13);
+          threads(0, behind, 0);
+          gl.enable(gl.CULL_FACE);
+          gl.cullFace(gl.BACK);
+          gl.useProgram(pod.p);
+          frame(pod.at);
+          gl.uniform2fv(pod.at["uPod[0]"], POD_SHAPE.flat());
+          gl.uniform1f(pod.at.uTall, tall);
+          gl.uniform1f(pod.at.uTurn, turn);
+          gl.uniform1f(pod.at.uGlow, 1 - open);
+          gl.drawArrays(gl.TRIANGLES, 0, 6 * POD_SIDES * (POD_SHAPE.length - 1));
+          gl.disable(gl.CULL_FACE);
+          threads(behind, stamens.length, 0);
+          gl.enable(gl.DEPTH_TEST);
+          // And in front of it the outer sides, from the innermost ring outward
+          gl.enable(gl.CULL_FACE);
+          gl.useProgram(p);
+          gl.cullFace(gl.BACK);
+          gl.uniform1f(at.uSide, -1);
+          gl.uniform1f(at.uGlow, .22 * (1 - open));
+          for (let i = rings.length - 1; i >= 0; i--) pass(rings[i], true);
+          ctx.save();
+          if (level) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(canvas, 0, 0, W, H, px, py, W * m.a / sharp, H * m.d / sharp);
+          } else ctx.drawImage(canvas, 0, 0, W, H, cornerX, cornerY, W / sharp, H / sharp);
+          ctx.restore();
+          return true;
+        }
+
+        // The same middle without a graphics card
+        drawMiddle(ctx, size, {stamens, tall, turn, behind}, base, detail, project, cosV) {
+          const threads = own => {
+            ctx.globalAlpha = base * detail;
+            for (const {line: [x0, y0, x1, y1], tip: [x, y], tone} of own) {
+              ctx.strokeStyle = "#fff3d2";
+              ctx.lineWidth = Math.max(.6, size * .0019);
+              ctx.beginPath();
+              ctx.moveTo(x0 * size, y0 * size);
+              ctx.quadraticCurveTo(x1 * size, y1 * size, x * size, y * size);
+              ctx.stroke();
+              const dx = x - x1, dy = y - y1, long = Math.hypot(dx, dy) || 1e-4;
+              ctx.fillStyle = lerpRGB([250, 200, 126], [255, 220, 156], tone);
+              ctx.beginPath();
+              ctx.ellipse((x - dx * .18) * size, (y - dy * .18) * size, size * (.0025 + Math.min(.0055, long * .16)), size * .0033, Math.atan2(dy, dx), 0, TAU);
+              ctx.fill();
+            }
+          };
+          threads(stamens.slice(0, behind));
+          ctx.globalAlpha = base;
+          const disc = (out, z, colour) => {
+            const [x, y] = project(0, 0, z * tall);
+            ctx.fillStyle = colour;
+            ctx.beginPath();
+            ctx.ellipse(x, y, size * out, size * out * cosV, 0, 0, TAU);
+            ctx.fill();
+          };
+          disc(.0300, .026, "#f0c088");
+          disc(.0352, .0415, "#f8d49a");
+          disc(.0335, .0470, "#ffefc2");
+          for (const [count, at] of [[1, 0], [6, .39], [12, .73]]) for (let i = 0; i < count; i++) {
+            const a = turn + (i + .5) / count * TAU, [x, y] = project(Math.cos(a) * at * .0352, Math.sin(a) * at * .0352, .048 * tall);
+            for (const [rad, colour] of [[.0042, "#f6cd92"], [.0027, "#fffbe8"]]) {
+              ctx.fillStyle = colour;
+              ctx.beginPath();
+              ctx.ellipse(x, y, size * rad, size * rad * cosV, 0, 0, TAU);
+              ctx.fill();
             }
           }
-
-          // Golden stamens around the receptacle
-          ctx.globalAlpha = base * detail;
-          const stamenR = m * lerp(0.038, 0.052, breath);
-          ctx.fillStyle = "rgba(255, 224, 146, 0.85)";
-          for (let i = 0; i < 16; i++) {
-            const a = (i / 16) * TAU - slowRot * 1.4;
-            const rr = stamenR * (i % 2 === 0 ? 1.0 : 1.24);
-            ctx.beginPath();
-            ctx.arc(Math.cos(a) * rr, Math.sin(a) * rr, Math.max(0.5, m * 0.0046), 0, TAU);
-            ctx.fill();
-          }
-
-          ctx.globalAlpha = base;
-          ctx.save();
-          ctx.globalCompositeOperation = "screen";
-          const coreR = m * lerp(0.075, 0.11, breath);
-          ctx.drawImage(glowSprites.amber, -coreR, -coreR, coreR * 2, coreR * 2);
-          ctx.restore();
-
-          ctx.fillStyle = "#ffe5a3";
-          ctx.beginPath();
-          ctx.arc(0, 0, m * lerp(0.022, 0.030, breath), 0, TAU);
-          ctx.fill();
-          ctx.fillStyle = "#fff9ea";
-          ctx.beginPath();
-          ctx.arc(0, 0, m * lerp(0.011, 0.015, breath), 0, TAU);
-          ctx.fill();
-          ctx.restore();
+          threads(stamens.slice(behind));
         }
 
+        // Edge of a petal between two of its steps. Where it is cut, the edge follows the bowl of the petal
+        outline({left, mid, right}, from, to) {
+          const cut = k => {
+            const [ax, ay] = left[k], [bx, by] = right[k], [cx, cy] = mid[k];
+            return [-.5, 0, .5].map(v => [lerp(ax, bx, .5 + v / 2) + (cx - (ax + bx) / 2) * (1 - v * v), lerp(ay, by, .5 + v / 2) + (cy - (ay + by) / 2) * (1 - v * v)]);
+          };
+          const line = left.slice(from, to + 1);
+          if (to < PETAL_STEPS) line.push(...cut(to));
+          line.push(...right.slice(from, to + 1).reverse());
+          if (from > 0) line.push(...cut(from).reverse());
+          return line;
+        }
+
+        // One side of a petal, between two of its steps
+        drawPetal(ctx, p, from, to, alpha, size, outer = false) {
+          const {left, mid, right, ring} = p;
+          const line = this.outline(p, from, to);
+          ctx.globalAlpha = alpha * p.shown;
+          // Light falls from the upper left; steep petals catch less of it
+          const side = outer ? 1 : -1;
+          const shade = clamp(.16 * Math.sin(p.e) + side * Math.sin(p.e) * (.14 * p.c + .14 * p.q), 0, .42);
+          const tone = ([r, g, b, a]) => lerpRGB([r, g, b], [196, 112, 140], shade, a);
+          const [x0, y0] = mid[outer ? from : 0], [x1, y1] = mid[PETAL_STEPS];
+          const g = ctx.createLinearGradient(x0, y0, x1 + .01, y1);
+          g.addColorStop(0, tone(outer ? ring.back : ring.base));
+          g.addColorStop(.66, tone(outer ? ring.back.map((v, i) => lerp(v, ring.tip[i], .45)) : ring.tip));
+          g.addColorStop(1, tone(ring.tip));
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          softLine(ctx, line, true);
+          ctx.closePath();
+          ctx.fill();
+          // Across the petal the light flows over its shallow bowl: from the side that bends away
+          // to the side that catches it. The gradient runs at right angles to the petal's length
+          const k = Math.min(PETAL_STEPS - 1, Math.max(from + 1, 5)), [lx, ly] = left[k], [rx, ry] = right[k];
+          const ax = x1 - x0, ay = y1 - y0, a2 = ax * ax + ay * ay, wx = rx - lx, wy = ry - ly;
+          const along = (wx * ax + wy * ay) / (a2 + .1 * (wx * wx + wy * wy) + .01);
+          const hx = (wx - ax * along) / 2, hy = (wy - ay * along) / 2, mx = (lx + rx) / 2, my = (ly + ry) / 2;
+          const turn = (outer ? -1 : 1) * (p.q - p.c) * .707, deep = .16 + .16 * Math.sin(p.e);
+          const across = ctx.createLinearGradient(mx - hx, my - hy, mx + hx + .01, my + hy);
+          for (let i = 0; i <= 6; i++) {
+            const v = i / 3 - 1, dark = deep * (.22 * v * v + .39 * (1 - v * turn) * smoothstep(-1.1, 1.1, -v * turn));
+            across.addColorStop(i / 6, `rgba(158, 66, 104, ${dark.toFixed(3)})`);
+          }
+          ctx.fillStyle = across;
+          ctx.beginPath();
+          softLine(ctx, line, true);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = `rgba(255, 244, 234, ${.15 + .06 * p.n})`;
+          ctx.lineWidth = Math.min(.9, size * .0022);
+          ctx.beginPath();
+          softLine(ctx, left.slice(from, to + 1), true);
+          softLine(ctx, right.slice(from, to + 1), true);
+          ctx.stroke();
+        }
+
+        // The pollen is breathed in and out: it draws toward the flower and flows away again, the breath
+        // travels outward and reaches a grain the later the further away it is, by 2 s at most, so that
+        // all of them have come to rest before the next change. Each doubling of the distance holds equally many grains,
+        // so they thin out evenly from the flower to beyond the corners
         moteState(mt) {
-          const d = subjectSize(this.w, this.h) * mt.dist * lerp(0.84, 1.18, this.getBreath());
+          const near = subjectSize(this.w, this.h) * 0.25;
+          const edge = Math.hypot(this.w, this.h / LOTUS_VIEW) * 0.5 * 1.28;
+          const full = this.getBreath(2.0 * mt.far);
+          const d = near * Math.pow(edge / near, mt.far) * lerp(1, 0.62, full);
           return {
             x: this.w * 0.5 + Math.cos(mt.angle) * d,
-            y: this.h * 0.5 + Math.sin(mt.angle) * d,
-            a: mt.alpha * (0.62 + 0.38 * Math.sin(mt.twinkle)),
+            y: this.centreY() + Math.sin(mt.angle) * d * LOTUS_VIEW,
+            a: Math.min(1, mt.alpha * lerp(0.92, 1.12, full)) * (0.70 + 0.30 * Math.sin(mt.twinkle)),
           };
         }
 
@@ -2859,7 +3359,7 @@
           const cx = w * 0.5;
           const cy = h * 0.5;
           const m = subjectSize(w, h);
-          const breath = this.getBreath();
+          const open = this.getOpen(), water = this.centreY();
 
           ctx.save();
           softLight(ctx, ctx => {
@@ -2874,15 +3374,15 @@
               ctx.fillRect(-w, -h, w * 3, h * 3); // larger than the frame: the camera travels over it
             });
 
-            // The flower's glow mirrored on the water, breathing with it
+            // The flower's glow mirrored on the water, opening with it
             drawGlows(ctx,ctx => {
               if (glow>0) {
-                ctx.globalAlpha = glow * lerp(0.30, 0.54, breath);
-                const gSize = m * lerp(0.40, 0.60, breath);
-                ctx.drawImage(glowSprites.rose, cx - gSize, cy - gSize, gSize * 2, gSize * 2);
-                ctx.globalAlpha = glow * lerp(0.20, 0.40, breath);
-                const iSize = m * lerp(0.20, 0.30, breath);
-                ctx.drawImage(glowSprites.ivory, cx - iSize, cy - iSize, iSize * 2, iSize * 2);
+                ctx.globalAlpha = glow * lerp(0.34, 0.56, open);
+                const gSize = m * lerp(0.42, 0.80, open);
+                ctx.drawImage(glowSprites.rose, cx - gSize, water - gSize * LOTUS_VIEW, gSize * 2, gSize * 2 * LOTUS_VIEW);
+                ctx.globalAlpha = glow * lerp(0.20, 0.40, open);
+                const iSize = m * lerp(0.22, 0.38, open);
+                ctx.drawImage(glowSprites.ivory, cx - iSize, water - iSize * LOTUS_VIEW, iSize * 2, iSize * 2 * LOTUS_VIEW);
               }
               ctx.globalAlpha = 0.10;
               for (let i = 0; i < 4; i++) {
@@ -2899,7 +3399,7 @@
 
           if (flower) {
             ctx.save();
-            ctx.translate(cx, cy);
+            ctx.translate(cx, water);
             this.drawFlower(ctx, m);
             ctx.restore();
           }
@@ -6070,6 +6570,7 @@
         return p.sunkAt==null ? 0 : smoothstep(0,2.8,time-p.sunkAt);
       }
 
+      const SHORE_SUN = {x:.23, y:-.55}; // shares of the picture
       class FireflyShoreScene {
         constructor() {
           this.name = "Firefly Shore";
@@ -6095,6 +6596,14 @@
               return {rock, phase, perch:(j-(count-1)/2)*.44,
                 period:19+((rock*7+j*3)%10), offset:(phase/TAU+.19)%1};
             }));
+        }
+
+        // The sun stands far beyond the upper edge, above its reflection in the water. Every shadow
+        // points away from it: straight down below the reflection, more and more to the side elsewhere.
+        // x, y in pixels; returns a direction of length 1
+        away(x, y) {
+          const dx = x - this.w*SHORE_SUN.x, dy = y - this.h*SHORE_SUN.y, d = Math.hypot(dx,dy) || 1;
+          return [dx/d, dy/d];
         }
 
         // One sheltered curve, with the wash arriving slightly later to the right.
@@ -6209,13 +6718,14 @@
             if (y < .020) continue;
             c.save();
             c.translate(x*w,y*h);
+            const [ax,ay] = this.away(x*w,y*h);
+            c.fillStyle = "#1f132a2e";
+            for (const k of [.25,.6]) { c.beginPath(); c.ellipse(q*ax*k,q*ay*k,q*1.15,q*.75,0,0,TAU); c.fill(); }
             c.rotate((rnd()-.5)*1.2);
-            c.fillStyle = "#1f132a4d";
-            c.beginPath(); c.ellipse(q*.45,q*.30,q*1.25,q*.75,0,0,TAU); c.fill();
             c.fillStyle = shell ? "#f3cdb4" : ["#5a4453","#7d5f66","#96716c"][i%3];
             c.beginPath(); c.ellipse(0,0,q*1.1,q*.72,0,0,TAU); c.fill();
             c.fillStyle = shell ? "#fff0dc99" : "#ffd8b340";
-            c.beginPath(); c.ellipse(-q*.3,-q*.2,q*.5,q*.26,0,0,TAU); c.fill();
+            c.beginPath(); c.ellipse(-q*.4*ax,-q*.28*ay,q*.5,q*.26,0,0,TAU); c.fill();
             c.restore();
           }
           // A single tuft rooted behind the large stone. Only the tips catch the light.
@@ -6238,37 +6748,26 @@
             c.fill();
           }
           c.restore();
-          for (const [dx,dy,size] of this.rocks) {
-            const r = size*m;
+          // First all shadows, then the stones, so that no stone lies under the shadow of the next
+          for (const shadow of [true,false]) for (const [dx,dy,size] of this.rocks) {
+            const x = .78*w + dx*m, y = .34*h + dy*m, r = size*m, away = this.away(x,y);
             c.save();
-            c.translate(.78*w + dx*m, .34*h + dy*m);
+            c.translate(x,y);
             c.scale(r,r);
-            // The light comes from the left, where the sunset lies on the water
-            for (const [reach,color] of [[1.0,"#231b3040"],[1.25,"#231b3026"],[1.5,"#231b3018"]]) {
-              c.fillStyle = color;
-              c.beginPath(); c.ellipse(.30*reach,.07,.98*reach,.27,0,0,TAU); c.fill();
-            }
-            this.traceStone(c);
-            const rock = c.createLinearGradient(-.92,-.42,.70,.42);
-            for (const [k,v] of [[0,"#e6ae8d"],[.26,"#b2837b"],[.58,"#705765"],[1,"#3a2d42"]]) rock.addColorStop(k,v);
-            c.fillStyle = rock;
-            c.fill();
-            this.stoneDetail(c,"#2c2138");
+            if (shadow) this.stoneShadow(c,away,"35, 24, 46",1.25);
+            else this.paintStone(c,away,["#dba88c","#b1857d","#7e6370","#54414f"],"#3a2a44");
             c.restore();
           }
           // The stone in the water never changes, so it is painted once as well
           const art = this.stoneArt = document.createElement("canvas"), size = m*this.stone.radius*d;
-          art.width = Math.ceil(2.2*size);
-          art.height = Math.ceil(1.4*size);
+          art.width = Math.ceil(3.2*size);
+          art.height = Math.ceil(2.4*size);
           const s = art.getContext("2d");
-          s.scale(art.width/2.2,art.height/1.4);
-          s.translate(1.1,1);
-          this.traceStone(s);
-          const wet = s.createLinearGradient(-.42,-.86,.36,.26);
-          for (const [k,v] of [[0,"#ffdcab"],[.30,"#dca78c"],[.66,"#8d6f7d"],[1,"#433c56"]]) wet.addColorStop(k,v);
-          s.fillStyle = wet;
-          s.fill();
-          this.stoneDetail(s,"#1d2740");
+          s.scale(art.width/3.2,art.height/2.4);
+          s.translate(1.6,1);
+          const away = this.away(this.stone.x*w,this.stone.y*h);
+          this.stoneShadow(s,away,"12, 32, 56",.62);
+          this.paintStone(s,away,["#f6cfa4","#d09f8a","#957583","#5d4f68"],"#2b3350");
           this.sandReady = true;
         }
 
@@ -6285,43 +6784,48 @@
           c.closePath();
         }
 
-        // Its planes: a lit top, a shaded side, and the foot it stands in
-        stoneDetail(c,foot) {
+        // Light flows evenly over the round stone: brightest toward the sun, darker toward us
+        paintStone(c,[ax,ay],tones,foot) {
           c.save();
           this.traceStone(c);
           c.clip();
-          const side = c.createLinearGradient(.10,-.5,.95,.1);
-          side.addColorStop(0,"#33264470");
-          side.addColorStop(1,"#33264430");
-          c.fillStyle = side;
-          c.beginPath();
-          c.moveTo(.14,-.88);
-          c.quadraticCurveTo(.30,-.58,.24,-.42);
-          c.quadraticCurveTo(.20,-.20,.42,.40);
-          c.lineTo(1.2,.40); c.lineTo(1.2,-.90);
-          c.fill();
-          const lit = c.createLinearGradient(-.5,-.84,-.2,-.38);
-          lit.addColorStop(0,"#fff0cc66");
-          lit.addColorStop(1,"#fff0cc14");
-          c.fillStyle = lit;
-          c.beginPath();
-          c.moveTo(-.90,-.40);
-          c.quadraticCurveTo(-.58,-.50,-.34,-.45);
-          c.quadraticCurveTo(-.02,-.40,.24,-.42);
-          c.quadraticCurveTo(.30,-.58,.14,-.90);
-          c.lineTo(-.90,-.95);
-          c.fill();
-          const base = c.createLinearGradient(0,-.20,0,.26);
+          const body = c.createLinearGradient(-.75*ax,-.30-.62*ay,.62*ax,-.22+.50*ay);
+          tones.forEach((tone,i) => body.addColorStop([0,.32,.68,1][i],tone));
+          c.fillStyle = body;
+          c.fillRect(-1.1,-1,2.2,1.5);
+          const glow = c.createRadialGradient(-.62*ax,-.36-.52*ay,0,-.62*ax,-.36-.52*ay,.95);
+          for (const [k,a] of [[0,.42],[.35,.22],[.7,.06],[1,0]]) glow.addColorStop(k,`rgba(255, 236, 200, ${a})`);
+          c.fillStyle = glow;
+          c.fillRect(-1.1,-1,2.2,1.5);
+          const base = c.createLinearGradient(0,-.24,0,.28);
           base.addColorStop(0,foot+"00");
-          base.addColorStop(1,foot+"b8");
+          base.addColorStop(1,foot+"80");
           c.fillStyle = base;
-          c.fillRect(-1.1,-.20,2.2,.6);
+          c.fillRect(-1.1,-.24,2.2,.7);
           c.restore();
+        }
+
+        // A faint shadow without an edge: the foot of the stone, drawn out away from the sun
+        stoneShadow(c,[ax,ay],rgb,length) {
+          const N = 12;
+          for (let i=0;i<=N;i++) {
+            const t = i/N;
+            c.save();
+            c.translate(ax*length*t, .05+ay*length*.62*t);
+            c.scale(1.22-.22*t, .42-.04*t);
+            const g = c.createRadialGradient(0,0,.25,0,0,1);
+            const a = .085*(1-.75*t);
+            for (const [k,f] of [[0,1],[.35,.72],[.7,.22],[1,0]]) g.addColorStop(k,`rgba(${rgb}, ${(a*f).toFixed(4)})`);
+            c.fillStyle = g;
+            c.fillRect(-1,-1,2,2);
+            c.restore();
+          }
         }
 
         drawBlossom(c,x,y,r,rot,flat,alpha,shadow) {
           const tree = world.scenes[4];
-          tree.drawPetal(c,x+r*.13,y+r*.24,rot,r,flat,"#432335",.32*alpha*shadow);
+          const [ax,ay] = this.away(x,y);
+          tree.drawPetal(c,x+r*.25*ax,y+r*.25*ay,rot,r,flat,"#432335",.24*alpha*shadow);
           tree.drawPetal(c,x,y,rot,r,flat,"#f7bdc8",.95*alpha);
           tree.drawPetal(c,x,y,rot,r*.83,flat*.65,"#ffe1d8",.52*alpha);
         }
@@ -6377,15 +6881,17 @@
             c.globalAlpha *= .27*(1-smoothstep(3,6,this.time-start));
             c.translate(x*w,y*h);
             c.scale(r,r*flat);
-            // A shallow hollow with a shaded floor and a soft, sunlit far edge.
-            const shade = c.createRadialGradient(-.10,.18,0,0,0,1);
+            // A shallow hollow: shaded toward the sun, softly lit on the side that faces it.
+            const [ax,ay] = this.away(x*w,y*h);
+            const shade = c.createRadialGradient(-.20*ax,-.20*ay,0,0,0,1);
             shade.addColorStop(0,"#25172e75");
             shade.addColorStop(.48,"#32192e49");
             shade.addColorStop(.82,"#43263910");
             shade.addColorStop(1,"#43263900");
             c.fillStyle=shade;
             c.fillRect(-1,-1,2,2);
-            c.translate(.1,-.60);
+            c.translate(.60*ax,.60*ay);
+            c.rotate(Math.atan2(ay,ax)-Math.PI/2);
             c.scale(.86,.43);
             const lip=c.createRadialGradient(0,0,0,0,0,1);
             lip.addColorStop(0,"#ffd9b426");
@@ -6534,12 +7040,8 @@
           }
           c.globalAlpha = 1;
           c.scale(r,r);
-          for (const [k,color] of [[1,"#0e223c48"],[1.14,"#0e223c30"],[1.32,"#0e223c1c"]]) {
-            c.fillStyle = color;
-            c.beginPath(); c.ellipse(.10*k,.17*k,1.05*k,.36*k,0,0,TAU); c.fill();
-          }
-          c.drawImage(this.stoneArt,-1.1,-1,2.2,1.4);
-          c.strokeStyle = "#ffe4bcba";
+          c.drawImage(this.stoneArt,-1.6,-1,3.2,2.4);
+          c.strokeStyle = "#ffe4bc96";
           c.lineWidth = .037;
           c.beginPath(); c.ellipse(0,0,1.06,.27,0,.12,2.95); c.stroke();
           c.restore();
@@ -6607,7 +7109,7 @@
           c.fillRect(0,0,w,waterBottom);
           // A single pool of reflected sunset. Its path follows the same rule as every light on
           // the lake, but seen from above: here the waves are larger and their spacing changes less.
-          const sx = w*.23;
+          const sx = w*SHORE_SUN.x;
           c.save();
           c.globalCompositeOperation = "screen";
           c.globalAlpha = .38;
@@ -7078,7 +7580,8 @@
 
       // A canvas with a WebGL2 context that survives the loss of the graphics card.
       class GLCanvas {
-        constructor(build) {
+        constructor(build, options) {
+          this.options = options;
           this.canvas = document.createElement("canvas");
           this.build = build;
           this.ready = false;
@@ -7090,7 +7593,7 @@
           this.started = true;
           // In software, WebGL would be slower than the 2D canvas it is meant to relieve
           const gl = this.gl ||= this.canvas.getContext("webgl2",
-            {alpha:true, antialias:false, depth:false, stencil:false, failIfMajorPerformanceCaveat:true});
+            {alpha:true, antialias:false, depth:false, stencil:false, failIfMajorPerformanceCaveat:true, ...this.options});
           if (!gl || gl.isContextLost()) return;
           const info = gl.getExtension("WEBGL_debug_renderer_info");
           if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))) return;
@@ -7296,9 +7799,10 @@
           this.count = 0;
           this.scares = [];
           this.trail = [];      // where the head of the flock was during the last seconds
-          this.lure = null;     // a place in the sky that was touched
-          this.off = [0,0];     // how far the lure has drawn the flock from its own course
-          this.offVel = [0,0];
+          this.lure = null;     // a place in the sky that was touched, and how the flock flies meanwhile
+          this.off = [0,0,0];   // how far the flock is from its own course, right after that
+          this.shift = 0;       // the flock goes on at a later place of its course
+          this.drift = [0,0,0]; // velocity with which the whole flock moves over, and its share
           this.turnOf = 0;
         }
 
@@ -7350,19 +7854,26 @@
         // Lay the trail the flock would have flown so far
         retrace() {
           this.trail.length = 0;
+          this.lure = null;
+          this.off = [0,0,0];
+          this.drift.fill(0);
+          // The usual speed of the flock
+          let way = 0, last = this.course(0);
+          for (let t=.25;t<=60;t+=.25) { const c = this.course(t); way += Math.hypot(c[0]-last[0],c[1]-last[1]); last = c; }
+          this.cruise = way/60;
           for (let t=this.time-40;t<=this.time;t+=.1) this.mark(t);
         }
 
         // One more point of the trail, with the way flown up to it
-        mark(t) {
-          const c = this.course(t), last = this.trail.at(-1);
-          const x = c[0]+this.off[0], y = c[1]+this.off[1], z = c[2];
-          const way = last ? last[4]+Math.hypot(x-last[1],y-last[2],z-last[3]) : 0;
-          this.trail.push([t,x,y,z,way]);
+        mark(t, at = null) {
+          const c = at || this.course(t).map((v,k) => v+this.off[k]), last = this.trail.at(-1);
+          const way = last ? last[4]+Math.hypot(c[0]-last[1],c[1]-last[2],c[2]-last[3]) : 0;
+          this.trail.push([t,...c,way]);
         }
 
         // The flock's own winding course
         course(t) {
+          t += this.shift;
           return [
             this.wide*(.78*Math.sin(t*.29)+.26*Math.sin(t*.67+1.1)),
             -.080+this.tall*(.66*Math.sin(t*.43+.6)+.30*Math.sin(t*.81+2.4)),
@@ -7370,22 +7881,66 @@
           ];
         }
 
-        // The head flies ahead, along its course or toward a touched place. Everything behind follows its trail.
+        // The head flies ahead and everything behind follows its trail. Left alone, it keeps to its
+        // course. A touch only suggests a direction: the head turns that way in a wide arc, at its usual
+        // speed, and then flies on from where it is. The birds behind turn with it: for a while the
+        // flock moves over as a whole (`drift`) instead of filing along its trail, which is no faster.
         lead(dt) {
-          const t = this.time, own = this.course(t), L = this.lure;
-          let want = [0,0];
-          if (L) {
+          const t = this.time, L = this.lure;
+          if (!L) {
+            for (let k=0;k<3;k++) this.off[k] *= Math.exp(-dt*.22);
+            this.turnTogether(dt,0);
+            this.mark(t);
+          } else {
+            if (!L.at) {
+              const [,x,y,z] = this.trail.at(-1), past = this.trail.at(-4), span = this.trail.at(-1)[0]-past[0] || 1;
+              const vx = (x-past[1])/span, vy = (y-past[2])/span;
+              Object.assign(L,{at:[x,y,z], angle:Math.atan2(vy,vx), speed:Math.hypot(vx,vy), climb:(z-past[3])/span, spin:0});
+            }
             L.t += dt;
-            const k = .85*(1-smoothstep(3.2,7.5,L.t));
-            want = [(L.x-own[0])*k, (L.y-own[1])*k];
-            if (L.t > 7.5) this.lure = null;
+            L.age += dt;
+            const dx = L.x-L.at[0], dy = L.y-L.at[1], far = Math.hypot(dx,dy);
+            const turn = Math.atan2(Math.sin(Math.atan2(dy,dx)-L.angle), Math.cos(Math.atan2(dy,dx)-L.angle));
+            // It leans into the turn and out of it again
+            L.spin += (clamp(turn*1.7,-1.5,1.5)-L.spin)*Math.min(1,dt*2.6);
+            L.angle += L.spin*dt;
+            L.speed += (this.cruise-L.speed)*Math.min(1,dt*.9);
+            L.climb *= Math.exp(-dt);
+            L.at[0] += Math.cos(L.angle)*L.speed*dt;
+            L.at[1] += Math.sin(L.angle)*L.speed*dt;
+            L.at[2] += L.climb*dt;
+            this.turnTogether(dt,.85*(1-smoothstep(3,6.5,L.age)),Math.cos(L.angle)*L.speed,Math.sin(L.angle)*L.speed);
+            this.mark(t,[...L.at]);
+            if (!L.held && (far < .10 || L.t > 7)) this.resume();
+            L.held = false;
           }
-          for (let k=0;k<2;k++) {
-            this.offVel[k] += dt*(3.4*(want[k]-this.off[k])-3.1*this.offVel[k]);
-            this.off[k] += dt*this.offVel[k];
-          }
-          this.mark(t);
           while (this.trail.length > 2 && this.trail.at(-1)[4]-this.trail[1][4] > 1.6) this.trail.shift();
+        }
+
+        // share: which part of its movement the whole flock makes together, in the direction (vx, vy)
+        turnTogether(dt, share, vx = 0, vy = 0) {
+          const d = this.drift, k = Math.min(1,dt*(share ? 2.6 : 1.3));
+          d[0] += (share*vx-d[0])*k; d[1] += (share*vy-d[1])*k; d[2] += (share-d[2])*k;
+          if (d[2] < .002) { d.fill(0); return; }
+          for (const p of this.trail) { p[1] += d[0]*dt; p[2] += d[1]*dt; }
+        }
+
+        // Back to the own course, at the place that best fits where the flock is and how it flies
+        resume() {
+          const {at, angle, speed, climb} = this.lure, vx = Math.cos(angle)*speed, vy = Math.sin(angle)*speed;
+          let best = Infinity, shift = this.shift;
+          const now = this.time+this.shift;
+          this.shift = 0;
+          for (let u=now;u<now+400;u+=.1) {
+            const a = this.course(u), b = this.course(u+.1);
+            const cost = Math.hypot(a[0]-at[0],a[1]-at[1],(a[2]-at[2])*.4)
+              + 1.6*Math.hypot((b[0]-a[0])/.1-vx,(b[1]-a[1])/.1-vy,((b[2]-a[2])/.1-climb)*.4);
+            if (cost < best) { best = cost; shift = u-this.time; }
+          }
+          this.shift = shift;
+          const c = this.course(this.time);
+          this.off = at.map((v,k) => v-c[k]);
+          this.lure = null;
         }
 
         // The place on the trail that lies this far behind the head. Measured along the way and not in
@@ -7421,7 +7976,7 @@
           const N = 32, line = this.line ||= Array.from({length:N+1}, () => new Float32Array(15));
           const length = this.span*(.86+.20*Math.sin(t*.17+.5)+.08*Math.sin(t*.39));
           const head = this.trail.at(-1), past = this.trail[Math.max(0,this.trail.length-12)];
-          const speed = Math.max(.09,(head[4]-past[4])/Math.max(.01,head[0]-past[0]));
+          const drift = this.drift, speed = Math.max(.09*(1-drift[2]),(head[4]-past[4])/Math.max(.01,head[0]-past[0]));
           const roll = t*.23+.9*Math.sin(t*.31), twist = 2.3*Math.sin(t*.16+1)+1.1*Math.sin(t*.27);
           const A3 = [0,0,0], B3 = [0,0,0];
           line.forEach((l,j) => {
@@ -7434,7 +7989,7 @@
             const phi = roll+twist*s, c = Math.cos(phi), q = Math.sin(phi);
             const bulb = Math.exp(-(((s-.30-.12*Math.sin(t*.21))/.17)**2)), second = Math.exp(-(((s-.74-.10*Math.sin(t*.26+2))/.15)**2));
             const wide = this.broad*(.050+(.140+.050*Math.sin(t*.33))*bulb+(.105+.065*Math.sin(t*.24+1.4))*second);
-            l.set([A3[0],A3[1],A3[2], vx,vy,vz, ax*c,ay*c,q*.75, -ax*q,-ay*q,c*.75,
+            l.set([A3[0],A3[1],A3[2], vx+drift[0],vy+drift[1],vz, ax*c,ay*c,q*.75, -ax*q,-ay*q,c*.75,
               wide*Math.min(1,Math.sin(Math.PI*clamp(s*.97+.02,0,1))*2.2+.12), .020+.17*wide,
               (.55+.45*Math.sin(t*.29+s*2))*Math.sin(t*.19+s*3.5)]);
           });
@@ -7529,7 +8084,7 @@
           this.fly(dt*FLOCK.tempo*(calmMotion.matches ? .5 : 1));
           const hold = stroke?.sky;
           if (hold) {
-            if (this.calling) this.call(hold.x, hold.y);
+            if (this.calling) { this.call(hold.x, hold.y, true); this.lure.held = true; }
             else this.scare(hold.x, hold.y, 2.2*dt);
           }
         }
@@ -7545,10 +8100,11 @@
           return n;
         }
 
-        // A touch in the open sky: the flock turns roughly that way
-        call(x, y) {
+        // A touch in the open sky suggests a direction to the flock
+        call(x, y, again = false) {
           const side = Math.max(.05,this.w/this.h*.5-.12);
-          this.lure = {x:clamp((x-this.w*.5)/this.h,-side,side), y:clamp(y/this.h-.5,-.34,.17), t:0};
+          this.lure = Object.assign(this.lure || {}, {x:clamp((x-this.w*.5)/this.h,-side,side), y:clamp(y/this.h-.5,-.34,.17), t:0});
+          if (!again || !(this.lure.age >= 0)) this.lure.age = 0;
         }
 
         // The flock parts before a touch and closes again behind it
@@ -8227,11 +8783,16 @@
           const s = this.scaleAt(y);
           for (let i=0;i<3;i++) this.shake(x, y, s);
           // Now and then a touch in the far grass flushes a single bird. It crosses the mountains and fades there
-          if (y < this.h*MEADOW.shy && Math.random() < .1) {
-            const from = x/this.w;
-            this.takeOff(from, y/this.h, clamp(from+(Math.random()-.5)*.36,.08,.92), this.hy/this.h-.105-.02*Math.random(), .15, 0, 0, .62);
-          }
+          if (Math.random() < .15) this.flush(x, y);
           return "grass";
+        }
+
+        // Only the far grass hides birds. ahead: -1..1, the way the hand is moving
+        flush(x, y, ahead = 0) {
+          if (y >= this.h*MEADOW.shy) return;
+          const from = x/this.w;
+          this.takeOff(from, y/this.h, clamp(from+.12*ahead+(Math.random()-.5)*.36,.08,.92), this.hy/this.h-.105-.02*Math.random(), .15, 0, 0, .62);
+          this.flushed = this.time;
         }
 
         drag(x0, y0, x1, y1) {
@@ -8241,6 +8802,9 @@
           const reach = Math.min(1, d/(this.h*.05));
           this.press(x1, this.rootY(y1), 3.4*reach, 1.1*(x1-x0)/d, 1.1*(y1-y0)/d);
           if (Math.random() < reach*.06) this.shake(x1, y1, this.scaleAt(y1));
+          // The hand may brush over a hidden bird: about one in six strokes across half the picture,
+          // whatever the speed. After one has left, the grass around is empty for a moment
+          if (this.time-(this.flushed ?? -9) > 2.5 && Math.random() < 1-Math.exp(-d/(this.w*2.8))) this.flush(x1, y1, (x1-x0)/d);
         }
 
         shake(x, y, s) {
@@ -8781,7 +9345,7 @@
             const q = this.scenes[0].getHeroFlower();
             return { x: q.x, y: q.y, size: q.r / 0.30, flat: 1, rot: q.rot, pad: 1, glow: 0.35, detail: 0 };
           }
-          if (idx === 1) return { x: w * 0.5, y: h * 0.5, size: m, flat: 1, rot: 0, pad: 0, glow: 0, detail: 1 };
+          if (idx === 1) return { x: w * 0.5, y: this.scenes[1].centreY(), size: m, flat: LOTUS_VIEW, rot: 0, pad: 0, glow: 0, detail: 1 };
           // Every other view: just below the frame, where the camera left it
           return { x: w * 0.5, y: h + m * 0.26, size: m * 0.62, flat: 0.58, rot: 0.3, pad: 0, glow: 0, detail: 1 };
         }
@@ -8825,8 +9389,10 @@
             };
             leaf(0.14 * R * cos + 0.06 * R * sin, 0.14 * R * sin - 0.06 * R * cos, R, st.pad, rot, 0);
           }
-          ctx.rotate(rot);
-          lotus.drawFlower(ctx, st.size, st.detail);
+          ctx.save();
+          ctx.scale(1, 1 / st.flat); // the flower stands on the leaf and has its own depth
+          lotus.drawFlower(ctx, st.size, st.detail, st.flat, rot);
+          ctx.restore();
           if (pond.flowerPulse>0 && st.pad>0) {
             const t=1-pond.flowerPulse;
             ctx.globalCompositeOperation="screen";
@@ -9767,7 +10333,7 @@
       const stamps = new StampLayer();
       const calmMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-      const HOLD_DURATION = 24.0;      // two full 12 s lotus breaths
+      const holdDuration = idx => idx === 1 ? 28.0 : 24.0; // the lotus stays for two full 14 s breaths
 
       let width = 1;
       let height = 1;
@@ -10183,13 +10749,16 @@
           const st=visibleLotus;
           if (st) {
             const p=localPoint("flower",x,y);
-            const reach=st.size*lerp(.30,lerp(.24,.34,scenes[1].getBreath()),st.detail);
-            if (Math.hypot(p.x-st.x,(p.y-st.y)/st.flat)<Math.max(20,reach*1.07)) {
+            const dx=p.x-st.x, dy=p.y-st.y;
+            if (scenes[1].petalAt(dx,dy) || Math.hypot(dx,dy/st.flat)<Math.max(20,st.size*.24)) {
+              let kind="flower";
               if (shown===0) {
                 const f=scenes[0].getHeroFlower();
                 scenes[0].interact(f.x,f.y);
-              } else scenes[1].interact(width*.5,height*.5);
-              audio.playTap(x/width,"flower",2);
+              } else {
+                kind=scenes[1].touchFlower(dx,dy);
+              }
+              audio.playTap(x/width,kind,2);
               return;
             }
           }
@@ -10433,13 +11002,13 @@
         } else {
           if (autoPlay && !stroke?.wind) {
             holdElapsed += dt;
-            if (holdElapsed >= HOLD_DURATION) goToScene(stepFrom(activeIdx, 1));
+            if (holdElapsed >= holdDuration(activeIdx)) goToScene(stepFrom(activeIdx, 1));
           }
         }
 
         // The progress bar is 34 CSS pixels wide. Skip invisible and subpixel updates.
         if (!tr && !controlsEl.inert) {
-          const progress = Math.round(clamp(holdElapsed / HOLD_DURATION, 0, 1) * 256);
+          const progress = Math.round(clamp(holdElapsed / holdDuration(activeIdx), 0, 1) * 256);
           if (progress !== lastProgress) {
             pipFills[activeIdx].style.setProperty("--elapsed", progress / 256);
             lastProgress = progress;
@@ -10505,6 +11074,7 @@
       const warmups = [
         () => { if (soundOn) audio.init(); },
         () => stamps.gpu.usable,
+        () => scenes[1].gpu.usable,
         () => { scenes[5].shore ||= scenes[5].buildShore(); },
         () => scenes[4].prepareArt(),
         () => scenes[7].prepareSand(),
